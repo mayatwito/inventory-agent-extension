@@ -1,0 +1,12 @@
+# Frozen checkpoint stack for stage 1. Keep every runtime package version pinned.
+langgraph-checkpoint-postgres==3.2.1
+langgraph-checkpoint==4.3.2
+langgraph==1.2.22
+psycopg[binary]==3.3.9
+psycopg-binary==3.3.9
+psycopg-pool==3.3.3
+orjson==3.11.5
+ormsgpack==1.12.0
+supabase==2.34.1
+langchain-core==1.8.5
+langchain-openai==1.8.5

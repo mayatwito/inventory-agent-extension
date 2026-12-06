@@ -1,0 +1,58 @@
+# Inventory Agent Exercise — Stage 1
+
+Self-contained English demo for inventory purchasing decisions. The only intended database target is the Supabase project explicitly selected by the owner through the connected Supabase connector. Do not use instructor projects or credentials.
+
+## Safety and deployment
+
+1. Select your own Supabase project in the connector. Inspect existing tables before applying any migration. Do not create a project as part of this exercise.
+2. Apply the SQL files in the sequence recorded in `migrations/versions.md` using Supabase `apply_migration`. Record each returned migration version there and rename the local SQL file to begin with that exact version.
+3. Never put connection strings, API keys, or credentials in this repository or prompts. There is no arbitrary-SQL model tool. Only the narrow `public.inventory_*` service-role RPCs are intended for the exercise backend.
+4. The explicit reset RPC is a facilitator/admin action, not a model tool. Clock advancement is a separate facilitator/admin action. The model receives neither reset nor clock control.
+
+## Scenarios
+
+`disruption` (paper only), `anomaly` (`PEN-BLU` only), `consolidation` (`PEN-BLU`, notebooks, markers), `budget` (all products), and `injection` (paper only). The shared budget is USD 20,000; state is locked during draft creation. `demo_state` contains one simulated clock and one run UUID. Drafts reserve budget and cumulative SKU caps. Sent, unreceived lines determine on-order quantities. Receipt is allowed only after explicit clock advancement and is idempotent.
+
+`PEN-BLU` is sold and stocked by the box, so `sales_history.units` and order quantities count boxes. The February 14, 2026 row records 908 total boxes: 8 ordinary boxes plus a one-off 900-box event. It carries the stable marker `event_id=pen-2026-02-14-900-box`, which the anomaly context RPC explicitly includes for later identification.
+
+Fixture counts: 12 products, 4 suppliers, 18 supplier-product links with exactly 6 dual-sourced SKUs, 180 sales dates per SKU (2,160 sales rows total), and 5 scenario-specific supplier messages.
+
+## Checkpoint dependency
+
+`langgraph-checkpoint-postgres` is pinned to 3.2.1 (released 2026-11-14). Keep its dependency pins in `requirements.txt`. The checkpoint DDL migration is isolated in `inventory_checkpoints`; never grant the model-facing database role direct checkpoint table access.
+
+Configure the checkpointing backend connection's `search_path` to `inventory_checkpoints,public`; the library uses unqualified table names. Give that backend a dedicated credential and schema privileges through runtime configuration outside this repository. Do not use the model-facing service-role credential for conversation storage.
+
+The checkpoint migration intentionally enables RLS with no policies and grants no access to `anon`, `authenticated`, or `service_role`. Before starting the backend, provision a dedicated server-side database role outside this repository, grant it `USAGE` and the privileges it needs on the four checkpoint tables, and add RLS policies scoped only to that role. Because the tables have no default policies, table grants alone still do not allow reads or writes. Keep the credential out of clients and logs. If startup calls `PostgresSaver.setup()`, its role also needs `CREATE` on `inventory_checkpoints` for the library's migration-table setup; otherwise run setup as a separately controlled deployment step. Never grant checkpoint access to `service_role`.
+
+Set `LANGGRAPH_STRICT_MSGPACK=true` when starting the checkpointing backend. Validate checkpoint namespace labels before use; the selected package versions are newer than the patched releases for the published namespace-boundary advisories.
+
+## Validation notes
+
+Use `sanity_checks.sql` after deployment. Invalid-order checks are transaction-scoped and end in `ROLLBACK`. These checks are provided for execution against the selected demo project; no test or destructive check is run automatically by the authoring workflow.
+
+## Stage 2 — deterministic Python tools
+
+`inventory_agent/` contains the Python 3.12 service and typed LangChain `StructuredTool` wrappers. It creates no LLM or agent. Runtime construction uses `SUPABASE_URL` and `SUPABASE_KEY` from environment variables, falling back to Colab Secrets with the same names. Secrets are never included in tool arguments or printed. Normal writes call only `inventory_create_draft`, `inventory_send_order`, and `inventory_record_decision`; the database remains authoritative for budgets, cumulative caps, and idempotency.
+
+Install the pinned dependencies with Python 3.12 using `python -m pip install -r requirements.txt`. Build a client/service using `create_inventory_service()`, then call `build_model_tools(service)` to obtain the 13 model-facing tools. `reset_scenario` and `receive_due` are notebook utilities and are not in that list. `reset_scenario` loads the separate `SUPABASE_ADMIN_DATABASE_URL` only when invoked; keep it as a privileged Colab Secret or environment variable. It is not accepted by any model schema. `receive_due` uses its narrow Stage 1 RPC.
+
+The service's order-schedule and cumulative-reservation reads use PostgREST for `inventory.purchase_orders`, `inventory.po_lines`, and `inventory.suppliers` through `.schema("inventory")`. Supabase must expose the `inventory` schema in Data API settings for these read paths; table grants to `service_role` are already in the Stage 1 migration. The context RPC omits supplier minimum merchandise, so the service reads that value from the existing supplier table. If the schema is not exposed, these methods return an actionable error. Do not widen permissions or add a migration as part of Stage 2 without approval; a narrow read RPC is the alternative if exposing this schema is not desired.
+
+Demand averages use all 90 calendar days, including missing/zero dates, and annualize by 365. An exclusion is accepted only for a sales ID annotated on an in-window row for the requested SKU. Since the Stage 1 context contains a daily aggregate, excluding that row removes ordinary sales on the same date too; the denominator remains 90. Money uses `Decimal` and is displayed to two decimal places. Planning is an explainable urgency-first heuristic, not a global optimum.
+
+### Tests
+
+Run deterministic local tests with `python -m unittest discover -s tests -p "test_*.py"`. PostgreSQL integration tests use only an explicitly configured `TEST_DATABASE_URL`; they never fall back to runtime Supabase secrets. Apply the existing Stage 1 migrations to a dedicated test database before running those checks. The RPC and idempotency tests roll back their transaction even on assertion failure. The shared-budget and cumulative SKU cap concurrency checks require `RUN_CONCURRENT_DB_TEST=1`, a disposable database whose name contains `test`, and zero existing purchase orders or decisions. They reset that disposable database to the budget fixture and commit competing orders, so they must only target a disposable integration database. Never point them at the instructor or demo project.
+
+## Stage 3 — explicit LangGraph notebook
+
+`notebooks/stage3_inventory_agent.ipynb` is generated from the maintained Python sources in `inventory_agent/` by running `python scripts/build_stage3_notebook.py`. The generator embeds the Stage 2 service, schemas, client and 13 StructuredTools plus the Stage 3 checkpoint, graph and notebook-control sources. The notebook has no runtime import of repository-local modules and is built with empty cell outputs. Run `python scripts/build_stage3_notebook.py --check` to detect drift.
+
+The Colab setup cell pins the runtime dependencies, including `langchain-openai==1.8.5`, and requires Python 3.12. The runtime loads `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_KEY`, and `SUPABASE_DB_URI` from Colab Secrets. It validates the inventory-agent project URL, performs read-only inventory/Data API checks, and validates model tool calling before scenario prompts. It uses `MessagesState`, an explicit `StateGraph`, one agent node, a `ToolNode`, `tools_condition`, `START`, and `END`; every assistant message, tool call, and tool result is displayed.
+
+Checkpoint startup uses `langgraph-checkpoint-postgres==3.2.1`, a Supabase session-pooler SSL URI on port 5432, and `search_path=inventory_checkpoints,public`. It checks the existing PostgresSaver migration rows 0–9 and the dedicated non-owner, non-BYPASSRLS role's privileges and role-scoped RLS policies. It deliberately does not call `PostgresSaver.setup()` or modify database objects. Stage 1's checkpoint migration does not provision this dedicated runtime role or its policies; those must already exist, or startup fails closed. The model-facing Supabase key is never used for checkpoint storage.
+
+The notebook exposes only the 13 Stage 2 model tools. Reset and clock controls require the separate facilitator-only `SUPABASE_ADMIN_DATABASE_URL` Colab Secret and are explicit notebook cells. Receipt is a notebook-only simulated RPC. Analysis-only turns have a graph-level guard that refuses order-write tool calls. Replenishment create calls must use the stable `scenario:supplier_id` idempotency key, and sends must reference an existing non-cancelled order in the current run. The database remains authoritative for order budgets and cumulative SKU caps.
+
+The notebook includes a no-model PostgreSQL reconnection check that opens a fresh pool and reads the saved checkpoint for the explicit thread ID. Local Stage 3 tests exercise the inlined graph with a scripted model, verify thread resumption using an in-memory test checkpointer, and mock the pool reopen and migration/role gate. Live Colab model access, the actual session-pooler connection, checkpoint read/write and reconnection, and scenario acceptance checks still require execution with the user's Colab Secrets.

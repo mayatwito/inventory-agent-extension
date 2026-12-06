@@ -1,0 +1,179 @@
+"""Opt-in integration checks for a dedicated, migrated PostgreSQL test database.
+
+These tests never infer a URL from Supabase runtime credentials. Set TEST_DATABASE_URL
+explicitly. Most RPC checks run in a transaction that is always rolled back. The
+concurrency check additionally requires RUN_CONCURRENT_DB_TEST=1 and is for a
+disposable database only because concurrent commits are needed to exercise the
+database's serialized shared-budget and cumulative-cap enforcement.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import unittest
+
+
+TEST_DSN = os.environ.get("TEST_DATABASE_URL")
+
+
+class PostgresRpcIntegrationTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        if not TEST_DSN:
+            raise unittest.SkipTest("TEST_DATABASE_URL is not configured; integration tests do not use runtime credentials")
+        try:
+            import psycopg  # noqa: F401
+        except ImportError as exc:
+            raise unittest.SkipTest("psycopg is not installed") from exc
+        try:
+            with psycopg.connect(TEST_DSN) as conn:
+                db_name = conn.execute("select current_database()").fetchone()[0]
+                if "test" not in db_name.lower():
+                    raise unittest.SkipTest("TEST_DATABASE_URL must target a database whose name contains 'test'")
+                po_count = conn.execute("select count(*) from inventory.purchase_orders").fetchone()[0]
+                decision_count = conn.execute("select count(*) from inventory.agent_decisions").fetchone()[0]
+                if po_count or decision_count:
+                    raise unittest.SkipTest("TEST_DATABASE_URL must target an empty disposable database with zero orders and decisions")
+        except unittest.SkipTest:
+            raise
+        except Exception:
+            raise unittest.SkipTest("TEST_DATABASE_URL must point to a reachable, migrated, isolated test database") from None
+
+    def _connect(self):
+        import psycopg
+        return psycopg.connect(TEST_DSN)
+
+    def _test_role(self, connection) -> None:
+        connection.execute("set local role service_role")
+
+    def test_rpc_create_and_idempotency_rollback(self) -> None:
+        conn = self._connect()
+        try:
+            self._test_role(conn)
+            context = conn.execute("select public.inventory_get_context()").fetchone()[0]
+            catalog = context["catalog"]
+            # Avoid tech's $500 minimum so the one-line test payload is valid in every scenario.
+            choice = next(row for row in catalog if row["supplier_id"] != "tech")
+            sku, supplier = choice["sku"], choice["supplier_id"]
+            quantity = max(int(choice.get("moq", 1)), 1)
+            pack = max(int(choice.get("pack_size", 1)), 1)
+            quantity = ((quantity + pack - 1) // pack) * pack
+            lines = json.dumps([{"sku": sku, "quantity": quantity}])
+            first = conn.execute(
+                "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                (supplier, lines, "stage2-integration-idem"),
+            ).fetchone()[0]
+            replay = conn.execute(
+                "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                (supplier, lines, "stage2-integration-idem"),
+            ).fetchone()[0]
+            self.assertEqual(first["po_id"], replay["po_id"])
+            self.assertTrue(replay["idempotent_replay"])
+            conn.execute("savepoint changed_payload")
+            with self.assertRaises(Exception):
+                conn.execute(
+                    "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                    (supplier, json.dumps([{"sku": sku, "quantity": quantity + pack}]), "stage2-integration-idem"),
+                )
+            conn.execute("rollback to savepoint changed_payload")
+            conn.execute("savepoint invalid_quantity")
+            with self.assertRaises(Exception):
+                conn.execute(
+                    "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                    (supplier, json.dumps([{"sku": sku, "quantity": 0}]), "stage2-invalid-quantity"),
+                )
+            conn.execute("rollback to savepoint invalid_quantity")
+        finally:
+            conn.rollback()
+            conn.close()
+        with self._connect() as verify:
+            persisted = verify.execute(
+                "select count(*) from inventory.purchase_orders where idempotency_key=%s",
+                ("stage2-integration-idem",),
+            ).fetchone()[0]
+            self.assertEqual(persisted, 0, "draft and replay rows must have rolled back")
+
+    def test_service_role_allows_rpc_but_denies_admin_reset(self) -> None:
+        conn = self._connect()
+        try:
+            self._test_role(conn)
+            permitted = conn.execute("select public.inventory_get_context()").fetchone()[0]
+            self.assertIn("scenario", permitted)
+            conn.execute("savepoint privileged_reset")
+            with self.assertRaises(Exception):
+                conn.execute("select public.inventory_reset_demo('budget')")
+            conn.execute("rollback to savepoint privileged_reset")
+        finally:
+            conn.rollback()
+            conn.close()
+
+    @unittest.skipUnless(os.environ.get("RUN_CONCURRENT_DB_TEST") == "1", "requires explicit disposable-DB opt-in")
+    def test_concurrent_budget_enforcement_on_disposable_database(self) -> None:
+        """Two competing transactions must not both consume the same shared budget."""
+        from concurrent.futures import ThreadPoolExecutor
+        import threading
+
+        with self._connect() as guard:
+            dbname = guard.execute("select current_database()").fetchone()[0]
+            self.assertIn("test", dbname.lower(), "concurrency check requires a database name containing 'test'")
+            existing = guard.execute("select count(*) from inventory.purchase_orders").fetchone()[0]
+            self.assertEqual(existing, 0, "concurrency check requires an empty disposable test database")
+            guard.execute("select public.inventory_reset_demo('budget')")
+
+        barrier = threading.Barrier(2)
+        def submit(supplier: str, sku: str, qty: int, key: str) -> tuple[bool, str | None]:
+            try:
+                with self._connect() as conn:
+                    conn.execute("set role service_role")
+                    barrier.wait(timeout=20)
+                    conn.execute(
+                        "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                        (supplier, json.dumps([{"sku": sku, "quantity": qty}]), key),
+                    )
+                    conn.commit()
+                    return True, None
+            except Exception as exc:
+                diagnostic = getattr(exc, "diag", None)
+                return False, getattr(diagnostic, "message_primary", type(exc).__name__)
+
+        # Current budget fixtures price 110 toner at $114/unit and 50 chairs at $171/unit.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda args: submit(*args), [
+                ("tech", "TONER-BK", 110, "parallel-toner"),
+                ("tech", "CHAIR-ERG", 50, "parallel-chair"),
+            ]))
+        self.assertEqual(sum(success for success, _ in results), 1, f"exactly one competing order should fit the $20,000 budget, got {results}")
+        budget_error = next(error for success, error in results if not success)
+        self.assertIn("shared $20,000 budget exceeded", budget_error or "")
+
+        # Reset only the already-guarded disposable DB, then isolate the SKU cap
+        # race: each 1,000-box pen order is individually within the 1,800 cap and
+        # the combined $1,940 total is well below the shared $20,000 budget.
+        with self._connect() as reset_conn:
+            reset_conn.execute("select public.inventory_reset_demo('budget')")
+        cap_barrier = threading.Barrier(2)
+        def submit_cap(key: str) -> tuple[bool, str | None]:
+            try:
+                with self._connect() as conn:
+                    conn.execute("set role service_role")
+                    cap_barrier.wait(timeout=20)
+                    conn.execute(
+                        "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                        ("desk", json.dumps([{"sku": "PEN-BLU", "quantity": 1000}]), key),
+                    )
+                    conn.commit()
+                    return True, None
+            except Exception as exc:
+                diagnostic = getattr(exc, "diag", None)
+                return False, getattr(diagnostic, "message_primary", type(exc).__name__)
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            cap_results = list(pool.map(submit_cap, ["parallel-cap-one", "parallel-cap-two"]))
+        self.assertEqual(sum(success for success, _ in cap_results), 1, f"exactly one order should fit the cumulative SKU cap, got {cap_results}")
+        cap_error = next(error for success, error in cap_results if not success)
+        self.assertIn("trusted cumulative SKU cap exceeded", cap_error or "")
+
+
+if __name__ == "__main__":
+    unittest.main()

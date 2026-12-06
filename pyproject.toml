@@ -1,0 +1,21 @@
+[project]
+name = "inventory-agent-stage2"
+version = "0.1.0"
+description = "Deterministic Stage 2 inventory service and typed tools"
+requires-python = ">=3.12,<3.13"
+dependencies = [
+  "langgraph-checkpoint-postgres==3.2.1",
+  "langgraph-checkpoint==4.3.2",
+  "langgraph==1.2.22",
+  "psycopg[binary]==3.3.9",
+  "psycopg-binary==3.3.9",
+  "psycopg-pool==3.3.3",
+  "orjson==3.11.5",
+  "ormsgpack==1.12.0",
+  "supabase==2.34.1",
+  "langchain-core==1.8.5",
+  "langchain-openai==1.8.5",
+]
+
+[tool.unittest]
+start-directory = "tests"
