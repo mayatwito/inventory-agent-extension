@@ -28,3 +28,10 @@ Focused permission test: **PASS**. `inventory_create_draft` ran as `SECURITY INV
 - Notebook regenerated from maintained source: **39 cells**, with outputs cleared. Its installer cell was corrected to remove literal `+` markers.
 - Isolated PostgreSQL integration and concurrency tests: **NOT RUN**. No local disposable PostgreSQL test database was available; no infrastructure was installed.
 - Live Colab model/checkpoint read-write and reconnection acceptance: **NOT RUN / incomplete**. Do not treat these five scenarios as passed.
+
+## Extension Task 1 — Gradio interface (2026-12-07)
+
+- Added a Gradio interface around the existing runtime, 13-tool LangGraph graph, inventory service, and PostgresSaver. BrowserState stores only the scenario and thread ID; page reload reconstructs visible chat from the persisted checkpoint. The dashboard reads inventory, current-run orders, simulated date, and remaining budget. Scenario reset and clock advancement are confirmed human button actions and are not agent tools.
+- Local validation: **37 passed, 3 skipped, 7 subtests passed** with `python -m pytest -q`. Skips remain database integration tests requiring an isolated `TEST_DATABASE_URL`; no live scenario was run.
+- Python 3.12 environment versions: Gradio **6.33.0**, langchain-openai **1.8.5**; `pip check` reported no broken requirements. Notebook regenerated and checked at **39 cells**, with cleared outputs; Python syntax and Python-version-before-install ordering passed. Credential scan: **0 findings**.
+- Gradio `Blocks` construction did not complete in this managed Windows runtime, including an isolated empty-Blocks attempt. UI startup and live Gradio interaction are therefore **NOT VERIFIED**; no Supabase or OpenAI request was made for this check. This runtime limitation remains to be checked in the intended deployment environment.
