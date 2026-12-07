@@ -28,7 +28,9 @@ JWT_LIKE = re.compile(r"eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}")
 def main() -> None:
     notebook = json.loads((ROOT / "notebooks/stage3_inventory_agent.ipynb").read_text(encoding="utf-8"))
     assert all(not cell.get("outputs") for cell in notebook["cells"] if cell["cell_type"] == "code")
-    install = "".join(notebook["cells"][1]["source"])
+    python_guard = "".join(notebook["cells"][1]["source"])
+    install = "".join(notebook["cells"][2]["source"])
+    assert "sys.version_info[:2] != (3, 12)" in python_guard
     assert install.startswith("%pip install -q ") and "\n+" not in install
 
     for relative in FILES:

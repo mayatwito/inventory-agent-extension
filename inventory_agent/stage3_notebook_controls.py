@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
 from uuid import uuid4
-from typing import Any
+from typing import Any, Callable
 
 from .stage3_agent import EXPECTED_MODEL_TOOL_NAMES, check_run_acceptance, read_existing_orders
 
@@ -36,17 +36,22 @@ def reset_scenario_for_notebook(service: Any, scenario: str) -> tuple[str, str]:
     return run_id, new_thread_id(scenario)
 
 
-def advance_scenario_clock(days: int, service: Any) -> str:
+def advance_scenario_clock(
+    days: int, service: Any, *, admin_dsn_provider: Callable[[], str] | None = None
+) -> str:
     """Advance only through the facilitator RPC; the model has no clock tool."""
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
         raise ValueError("days must be an integer from 1 to 30")
-    from google.colab import userdata
     import psycopg
 
-    try:
-        admin_uri = userdata.get("SUPABASE_ADMIN_DATABASE_URL")
-    except Exception:
-        admin_uri = None
+    if admin_dsn_provider is not None:
+        admin_uri = admin_dsn_provider()
+    else:
+        try:
+            from google.colab import userdata
+            admin_uri = userdata.get("SUPABASE_ADMIN_DATABASE_URL")
+        except Exception:
+            admin_uri = None
     if not admin_uri:
         raise RuntimeError("Add SUPABASE_ADMIN_DATABASE_URL to Colab Secrets to advance the demo clock")
     try:

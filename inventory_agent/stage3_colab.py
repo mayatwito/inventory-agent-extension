@@ -82,14 +82,29 @@ def validate_inventory_data_api(client: Any) -> None:
             ) from None
 
 
-def initialize_colab_runtime() -> dict[str, Any]:
-    """Load secrets, validate DB/model access, then return the live graph runtime."""
-    secrets = load_colab_secrets()
+def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
+    """Build the shared live runtime from server-side secrets."""
+    missing = [name for name in REQUIRED_COLAB_SECRETS if not secrets.get(name)]
+    if missing:
+        raise RuntimeError(f"Required runtime secret {missing[0]} is not configured")
+    if sys.version_info[:2] != (3, 12):
+        raise RuntimeError("Select a Python 3.12 runtime before starting Stage 3")
+    try:
+        hostname = (urlparse(secrets["SUPABASE_URL"]).hostname or "").lower()
+    except Exception:
+        hostname = ""
+    if hostname != f"{EXPECTED_SUPABASE_REF}.supabase.co":
+        raise RuntimeError("SUPABASE_URL must identify the inventory-agent project")
+    if any(char.isspace() for char in secrets["OPENAI_MODEL"]):
+        raise RuntimeError("OPENAI_MODEL must name one model available to this OpenAI account")
+    os.environ["SUPABASE_URL"] = secrets["SUPABASE_URL"]
+    os.environ["SUPABASE_KEY"] = secrets["SUPABASE_KEY"]
+    os.environ["LANGGRAPH_STRICT_MSGPACK"] = "true"
     supabase_client = create_supabase_client()
     service = InventoryService(
         supabase_client,
         # reset_scenario consults this only when its explicit notebook cell runs.
-        admin_dsn_provider=lambda: get_colab_secret("SUPABASE_ADMIN_DATABASE_URL"),
+        admin_dsn_provider=lambda: _runtime_admin_secret(),
     )
 
     # Validate production-data access via an existing read-only context RPC.
@@ -141,3 +156,27 @@ def initialize_colab_runtime() -> dict[str, Any]:
         "initial_order_snapshot": snapshot,
         "active_scenario": scenario,
     }
+
+
+def initialize_colab_runtime() -> dict[str, Any]:
+    """Load Colab Secrets, then build the shared notebook runtime."""
+    return initialize_runtime(load_colab_secrets())
+
+
+def _runtime_admin_secret() -> str:
+    """Resolve the facilitator URI only when a human control explicitly needs it."""
+    value = os.environ.get("SUPABASE_ADMIN_DATABASE_URL")
+    if not value:
+        raise RuntimeError("SUPABASE_ADMIN_DATABASE_URL is not configured")
+    return value
+
+
+def initialize_environment_runtime() -> dict[str, Any]:
+    """Build the same runtime from server environment variables for the web app."""
+    if sys.version_info[:2] != (3, 12):
+        raise RuntimeError("Select a Python 3.12 runtime before starting Stage 3")
+    names = (*REQUIRED_COLAB_SECRETS, "SUPABASE_ADMIN_DATABASE_URL")
+    secrets = {name: os.environ.get(name, "").strip() for name in names}
+    # The facilitator URI is optional until reset or clock advancement is used.
+    secrets.pop("SUPABASE_ADMIN_DATABASE_URL")
+    return initialize_runtime(secrets)

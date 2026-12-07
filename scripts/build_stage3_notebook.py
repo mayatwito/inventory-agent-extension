@@ -28,6 +28,7 @@ PINNED_PACKAGES = (
     "supabase==2.34.1",
     "langchain-core==1.8.5",
     "langchain-openai==1.8.5",
+    "gradio==6.33.0",
 )
 
 
@@ -70,9 +71,9 @@ This notebook runs the single-agent Stage 3 workflow using the tested Stage 2 to
 The installer cell pins the project dependency versions. Select Python 3.12 in the Colab runtime. Required secrets are read from Colab Secrets and never displayed. `SUPABASE_ADMIN_DATABASE_URL` is an additional facilitator-only secret required only by the reset and clock-advance cells.
 
 The Session ID cell generates a new unique `THREAD_ID` the first time you run it. Save the printed ID. After a runtime restart, replace the generator expression with that exact saved ID to resume the checkpointed conversation. After resetting the scenario, use the newly printed ID and save it in that cell. Starting or resetting a scenario must use a new thread ID."""),
+        code_cell("import sys\nif sys.version_info[:2] != (3, 12):\n    raise RuntimeError('This notebook requires a Python 3.12 Colab runtime before installing packages.')\nprint('Python 3.12 runtime: PASS')\n"),
         code_cell(install + "\n"),
         markdown_cell("## Runtime code: pinned Python environment and Stage 2 service"),
-        code_cell("import sys\nif sys.version_info[:2] != (3, 12):\n    raise RuntimeError('This notebook requires a Python 3.12 Colab runtime.')\nprint('Python 3.12 runtime: PASS')\n"),
         markdown_cell("### Typed Stage 2 input schemas"),
         code_cell(inline_source("inventory_agent/schemas.py")),
         markdown_cell("### Deterministic InventoryService calculations and validated RPC wrappers"),
