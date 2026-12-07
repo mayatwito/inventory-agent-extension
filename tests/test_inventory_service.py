@@ -335,6 +335,18 @@ class InventoryServiceUnitTests(unittest.TestCase):
         self.assertEqual(result["projected_stock_at_supplier_arrival"], "20.00")
         self.assertTrue(result["should_reorder"])
 
+    def test_cancelled_orders_release_reservations_and_incoming_units(self) -> None:
+        context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 160})
+        tables = {
+            "purchase_orders": [{"po_id": 21, "run_id": "unit-test-run", "status": "cancelled", "expected_on": "2026-03-02", "grand_total": "81.00"}],
+            "po_lines": [{"po_id": 21, "sku": "PAP-A4", "quantity": 200}],
+        }
+        service = service_for(context, tables)
+        reservations, spent = service._reserved(context)
+        self.assertEqual(dict(reservations), {})
+        self.assertEqual(spent, Decimal("0"))
+        self.assertEqual(service._scheduled_receipts(context), [])
+
     def test_plan_warns_when_arrival_schedule_and_remaining_budget_leave_deadline_short(self) -> None:
         for expected_on in ("2026-03-12", "2026-03-16"):
             with self.subTest(expected_on=expected_on):
@@ -431,21 +443,33 @@ class InventoryServiceUnitTests(unittest.TestCase):
         client = FakeClient(make_context(scenario="budget"))
         service = InventoryService(client)
         service.send_purchase_order(8)
+        service.cancel_purchase_order(8)
         service.log_decision("plan", "reorder before deadline", 8)
         service.receive_due()
         self.assertEqual([name for name, _ in client.calls], [
-            "inventory_send_order", "inventory_record_decision", "inventory_receive_due_orders",
+            "inventory_send_order", "inventory_cancel_order", "inventory_record_decision", "inventory_receive_due_orders",
         ])
         self.assertEqual(client.calls[0][1], {"p_po_id": 8})
-        self.assertEqual(client.calls[1][1]["p_related_po_id"], 8)
+        self.assertEqual(client.calls[1][1], {"p_po_id": 8})
+        self.assertEqual(client.calls[2][1]["p_related_po_id"], 8)
+
+    def test_cancellation_wrapper_validates_positive_id_and_uses_narrow_rpc(self) -> None:
+        client = FakeClient(make_context(scenario="budget"))
+        service = InventoryService(client)
+        with self.assertRaisesRegex(ValueError, "po_id must be a positive integer"):
+            service.cancel_purchase_order(0)
+        self.assertEqual(client.calls, [])
+        service.cancel_purchase_order(11)
+        self.assertEqual(client.calls, [("inventory_cancel_order", {"p_po_id": 11})])
 
     def test_mutation_errors_report_uncertain_outcomes_without_leaking_details(self) -> None:
         client = FakeClient(make_context(scenario="budget"))
-        client.fail_rpc.update({"inventory_create_draft", "inventory_send_order", "inventory_record_decision"})
+        client.fail_rpc.update({"inventory_create_draft", "inventory_send_order", "inventory_cancel_order", "inventory_record_decision"})
         service = InventoryService(client)
         cases = (
             (lambda: service.create_purchase_order("desk", [{"sku": "PEN-BLU", "quantity": 1}], "retry-key"), "same idempotency_key"),
             (lambda: service.send_purchase_order(10), "same po_id"),
+            (lambda: service.cancel_purchase_order(10), "same po_id"),
             (lambda: service.log_decision("plan", "because"), "outcome may be uncertain"),
         )
         for action, expected in cases:

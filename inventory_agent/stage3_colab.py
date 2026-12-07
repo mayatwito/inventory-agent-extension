@@ -127,11 +127,11 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
     expected = {
         "list_inventory", "get_sales_history", "get_supplier_options", "get_supplier_messages",
         "estimate_demand", "calculate_eoq", "reorder_point", "predict_stockout",
-        "order_total_cost", "plan_orders", "create_purchase_order", "send_purchase_order", "log_decision",
+        "order_total_cost", "plan_orders", "create_purchase_order", "send_purchase_order", "cancel_purchase_order", "log_decision",
     }
-    if len(tools) != 13 or {tool.name for tool in tools} != expected:
+    if len(tools) != 14 or {tool.name for tool in tools} != expected:
         checkpoint_pool.close()
-        raise RuntimeError("The Stage 2 tool list differs from the reviewed 13-tool contract")
+        raise RuntimeError("The Stage 3 tool list differs from the reviewed 14-tool contract")
     try:
         validate_model_tool_support(model, tools)
     except Exception:

@@ -21,7 +21,7 @@ class ModelToolSchemaTests(unittest.TestCase):
         expected = {
             "list_inventory", "get_sales_history", "get_supplier_options", "get_supplier_messages",
             "estimate_demand", "calculate_eoq", "reorder_point", "predict_stockout", "order_total_cost",
-            "plan_orders", "create_purchase_order", "send_purchase_order", "log_decision",
+            "plan_orders", "create_purchase_order", "send_purchase_order", "cancel_purchase_order", "log_decision",
         }
         self.assertEqual({tool.name for tool in tools}, expected)
         self.assertTrue(all(isinstance(tool, StructuredTool) for tool in tools))

@@ -47,6 +47,7 @@ begin
     ('inventory_get_context','public.inventory_get_context()',true),
     ('inventory_create_draft','public.inventory_create_draft(text,jsonb,text)',true),
     ('inventory_send_order','public.inventory_send_order(bigint)',true),
+    ('inventory_cancel_order','public.inventory_cancel_order(bigint)',true),
     ('inventory_receive_due_orders','public.inventory_receive_due_orders()',true),
     ('inventory_record_decision','public.inventory_record_decision(text,text,bigint)',true),
     ('inventory_advance_clock','public.inventory_advance_clock(integer,uuid,integer)',false),

@@ -884,6 +884,19 @@ class InventoryService:
                 outcome_uncertain=True,
             ) from None
 
+    def cancel_purchase_order(self, po_id: int) -> Any:
+        """Cancel a sent order only when the database validates significant delay evidence."""
+        po_id = _positive_integer(po_id, "po_id")
+        try:
+            return self._rpc("inventory_cancel_order", {"p_po_id": po_id}, mutating=True)
+        except InventoryServiceError as exc:
+            if not exc.outcome_uncertain:
+                raise
+            raise InventoryServiceError(
+                "Order-cancellation outcome may be uncertain; inspect current orders and retry only the same po_id.",
+                outcome_uncertain=True,
+            ) from None
+
     def log_decision(self, decision_type: str, rationale: str, related_po_id: int | None = None) -> Any:
         """Persist a short rationale through the validated SQL RPC."""
         if not decision_type.strip() or len(decision_type.strip()) > 80:

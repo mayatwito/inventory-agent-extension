@@ -14,7 +14,7 @@ OUTPUT = ROOT / "notebooks" / "stage3_inventory_agent.ipynb"
 MODEL_TOOLS = (
     "list_inventory", "get_sales_history", "get_supplier_options", "get_supplier_messages",
     "estimate_demand", "calculate_eoq", "reorder_point", "predict_stockout",
-    "order_total_cost", "plan_orders", "create_purchase_order", "send_purchase_order", "log_decision",
+    "order_total_cost", "plan_orders", "create_purchase_order", "send_purchase_order", "cancel_purchase_order", "log_decision",
 )
 PINNED_PACKAGES = (
     "langgraph==1.2.22",
@@ -64,9 +64,9 @@ def build_notebook() -> dict[str, Any]:
     cells = [
         markdown_cell("""# Stage 3 — Explicit LangGraph Inventory Agent
 
-This notebook runs the single-agent Stage 3 workflow using the tested Stage 2 tools. It is self-contained at runtime: it does not download project files or import repository modules.
+This notebook runs the single-agent Stage 3 workflow using the tested inventory tools. It is self-contained at runtime: it does not download project files or import repository modules.
 
-**Safety and operation:** all supplier actions are simulated database writes; no real supplier is contacted. The agent receives exactly 13 model tools. Scenario reset, simulated clock advancement, receipt, connection strings, and credentials are notebook-only controls. Clock advancement records daily sales through the day before the displayed target date, receives due orders before sales on a processed date, and stores unmet demand separately. Each human clock request has a UUID idempotency key; retry with the same key after an uncertain result. Do not execute the reset cell unless you intend to replace the current demo run. The checkpoint URI must use a dedicated checkpoint role with role-scoped RLS policies; it must not use `service_role` or the model-facing Supabase key.
+**Safety and operation:** all supplier actions are simulated database writes; no real supplier is contacted. The agent receives exactly 14 model tools. Scenario reset, simulated clock advancement, receipt, connection strings, and credentials are notebook-only controls. Clock advancement records daily sales through the day before the displayed target date, receives due orders before sales on a processed date, and stores unmet demand separately. Each human clock request has a UUID idempotency key; retry with the same key after an uncertain result. Do not execute the reset cell unless you intend to replace the current demo run. The checkpoint URI must use a dedicated checkpoint role with role-scoped RLS policies; it must not use `service_role` or the model-facing Supabase key.
 
 The installer cell pins the project dependency versions. Select Python 3.12 in the Colab runtime. Required secrets are read from Colab Secrets and never displayed. `SUPABASE_ADMIN_DATABASE_URL` is an additional facilitator-only secret required only by the reset and clock-advance cells. Set `SUPPLIER_MESSAGE_SEED` in the runtime (default `2026`) to reproduce generated supplier messages from the same initial state.
 
@@ -80,7 +80,7 @@ The Session ID cell generates a new unique `THREAD_ID` the first time you run it
         code_cell(inline_source("inventory_agent/service.py")),
         markdown_cell("### Secure Supabase client (including modern sb_secret_ header compatibility)"),
         code_cell(inline_source("inventory_agent/client.py")),
-        markdown_cell("### Exactly 13 model-facing StructuredTools"),
+        markdown_cell("### Exactly 14 model-facing StructuredTools"),
         code_cell(inline_source("inventory_agent/tools.py")),
         markdown_cell("## Runtime code: checkpoint connection and explicit graph"),
         code_cell(inline_source("inventory_agent/stage3_checkpoint.py")),

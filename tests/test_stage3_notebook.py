@@ -103,6 +103,7 @@ class FakeSaver:
 class FakeService:
     def __init__(self):
         self.created = []
+        self.cancelled = []
         self.plan_result = {"orders": [], "budget_feasible": True}
 
     def list_inventory(self):
@@ -142,6 +143,10 @@ class FakeService:
 
     def send_purchase_order(self, po_id):
         return {"po_id": po_id, "status": "sent"}
+
+    def cancel_purchase_order(self, po_id):
+        self.cancelled.append(po_id)
+        return {"po_id": po_id, "status": "cancelled"}
 
     def log_decision(self, decision_type, rationale, related_po_id=None):
         return 1
@@ -288,6 +293,25 @@ class Stage3NotebookTests(unittest.TestCase):
             self.assertIn("[BLOCKED: analysis-only]", guarded_output.getvalue())
             self.assertEqual(service2.created, [])
             self.assertEqual(namespace["check_run_acceptance"](guarded, analysis_only=True)["analysis_only_order_rule"], "PASS")
+
+            cancel_service = FakeService()
+            cancel_model = ScriptedToolModel([
+                AIMessage(content="", tool_calls=[{
+                    "name": "cancel_purchase_order", "args": {"po_id": 42},
+                    "id": "call-blocked-cancel", "type": "tool_call",
+                }]),
+                AIMessage(content="Analysis completed without cancelling the order."),
+            ])
+            cancel_graph = namespace["build_inventory_graph"](
+                cancel_service, cancel_model, InMemorySaver(),
+                order_snapshot_provider=lambda: {"scenario": "disruption", "orders": [{"po_id": 42, "status": "sent"}]},
+            )
+            with contextlib.redirect_stdout(io.StringIO()) as cancel_output:
+                namespace["run_agent_request"](
+                    cancel_graph, "Analyze only.", "stage3-test-thread-cancel", analysis_only=True
+                )
+            self.assertIn("[BLOCKED: analysis-only]", cancel_output.getvalue())
+            self.assertEqual(cancel_service.cancelled, [])
 
             # The graph also rejects a new, model-invented idempotency key on a
             # replenishment request; database budget/cap rules remain authoritative.
