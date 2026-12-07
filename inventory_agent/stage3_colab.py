@@ -38,17 +38,25 @@ def get_colab_secret(name: str) -> str:
     return str(value).strip()
 
 
+def _validate_project_binding(url: str, project_ref: str) -> None:
+    """Fail closed when a runtime pins an expected project reference."""
+    try:
+        hostname = (urlparse(url).hostname or "").lower()
+    except Exception:
+        hostname = ""
+    expected_ref = os.environ.get("SUPABASE_EXPECTED_PROJECT_REF", "").strip()
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or hostname != f"{project_ref}.supabase.co":
+        raise RuntimeError("SUPABASE_URL and SUPABASE_PROJECT_REF must identify the same project")
+    if expected_ref and project_ref != expected_ref:
+        raise RuntimeError("Supabase project does not match the project pinned for this runtime")
+
+
 def load_colab_secrets() -> dict[str, str]:
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Select a Python 3.12 Colab runtime before starting Stage 3")
     values = {name: get_colab_secret(name) for name in REQUIRED_COLAB_SECRETS}
-    try:
-        hostname = (urlparse(values["SUPABASE_URL"]).hostname or "").lower()
-    except Exception:
-        hostname = ""
     project_ref = values["SUPABASE_PROJECT_REF"]
-    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or hostname != f"{project_ref}.supabase.co":
-        raise RuntimeError("SUPABASE_URL and SUPABASE_PROJECT_REF must identify the same project")
+    _validate_project_binding(values["SUPABASE_URL"], project_ref)
     if not values["OPENAI_MODEL"] or any(char.isspace() for char in values["OPENAI_MODEL"]):
         raise RuntimeError("OPENAI_MODEL must name one model available to this OpenAI account")
     # Stage 2's existing constructor reads these two secrets from environment or
@@ -92,13 +100,8 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
         raise RuntimeError(f"Required runtime secret {missing[0]} is not configured")
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Select a Python 3.12 runtime before starting Stage 3")
-    try:
-        hostname = (urlparse(secrets["SUPABASE_URL"]).hostname or "").lower()
-    except Exception:
-        hostname = ""
     project_ref = secrets.get("SUPABASE_PROJECT_REF", "")
-    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or hostname != f"{project_ref}.supabase.co":
-        raise RuntimeError("SUPABASE_URL and SUPABASE_PROJECT_REF must identify the same project")
+    _validate_project_binding(secrets["SUPABASE_URL"], project_ref)
     if any(char.isspace() for char in secrets["OPENAI_MODEL"]):
         raise RuntimeError("OPENAI_MODEL must name one model available to this OpenAI account")
     os.environ["SUPABASE_URL"] = secrets["SUPABASE_URL"]

@@ -457,6 +457,8 @@ class Stage3NotebookTests(unittest.TestCase):
         code = "\n".join("".join(cell.get("source", [])) for cell in extension["cells"] if cell["cell_type"] == "code")
         markdown = "\n".join("".join(cell.get("source", [])) for cell in extension["cells"] if cell["cell_type"] == "markdown")
         self.assertIn("SUPABASE_PROJECT_REF", markdown)
+        self.assertIn("uaipjupgerdppzwhlgjo", code)
+        self.assertIn("SUPABASE_EXPECTED_PROJECT_REF", code)
         self.assertIn("files.upload()", code)
         self.assertIn("from inventory_agent.gradio_app import create_app", code)
         self.assertIn("share=False", code)
