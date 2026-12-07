@@ -1,5 +1,7 @@
 # Supabase migration versions
 
+For the extension assignment, use only the separately approved blank `inventory-agent-extension` project. Apply every migration below in ascending filename/version order. The six baseline entries recreate the original schema and seed fixtures; the four pending entries extend that isolated database. Do not apply the pending entries to the original `inventory-agent` project.
+
 Fill this ledger with the exact `version` returned by Supabase `apply_migration`, then rename each local migration file so its filename starts with that returned version.
 
 | Local migration | Returned Supabase version |

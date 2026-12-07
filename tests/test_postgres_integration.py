@@ -187,14 +187,14 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
             conn.rollback()
             conn.close()
 
-    def test_seeded_supplier_messages_repeat_for_same_initial_state_and_seed(self) -> None:
+    def test_seeded_supplier_messages_repeat_without_overwriting_prior_run_evidence(self) -> None:
         conn = self._connect()
         try:
             conn.execute("select public.inventory_reset_demo('disruption')")
             conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (4, uuid4(), 2026))
             run_id = conn.execute("select run_id from inventory.demo_state where singleton").fetchone()[0]
             first = conn.execute(
-                "select m.message_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
+                "select m.message_id,m.run_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
                 "e.old_lead_days,e.new_lead_days,sp.lead_days "
                 "from inventory.supplier_messages m left join inventory.supplier_message_effects e using(message_id) "
                 "left join inventory.supplier_products sp on (sp.supplier_id,sp.sku)=(m.supplier_id,m.sku) "
@@ -202,23 +202,40 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
             ).fetchall()
             self.assertTrue(first)
             for row in first:
-                self.assertFalse(row[5])
-                self.assertGreaterEqual(str(row[3]), "2026-03-01")
-                self.assertLess(str(row[3]), "2026-03-05")
-                if row[6] is not None:
-                    self.assertEqual(row[6], row[8])
-                    self.assertNotEqual(row[6], row[7])
+                self.assertEqual(row[1], run_id)
+                self.assertFalse(row[6])
+                self.assertGreaterEqual(str(row[4]), "2026-03-01")
+                self.assertLess(str(row[4]), "2026-03-05")
+                if row[7] is not None:
+                    self.assertEqual(row[7], row[9])
+                    self.assertNotEqual(row[7], row[8])
             conn.execute("select public.inventory_reset_demo('disruption')")
             conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (4, uuid4(), 2026))
             second_run = conn.execute("select run_id from inventory.demo_state where singleton").fetchone()[0]
             second = conn.execute(
-                "select m.message_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
+                "select m.message_id,m.run_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
                 "e.old_lead_days,e.new_lead_days,sp.lead_days "
                 "from inventory.supplier_messages m left join inventory.supplier_message_effects e using(message_id) "
                 "left join inventory.supplier_products sp on (sp.supplier_id,sp.sku)=(m.supplier_id,m.sku) "
                 "where m.run_id=%s order by m.message_id", (second_run,)
             ).fetchall()
-            self.assertEqual(first, second)
+            self.assertTrue(second)
+            self.assertNotEqual(run_id, second_run)
+            self.assertTrue(set(row[0] for row in first).isdisjoint(row[0] for row in second))
+            self.assertTrue(all(row[1] == second_run for row in second))
+            # The reset rotates the active run but must leave the prior messages
+            # and any validated structured effects byte-for-byte unchanged.
+            prior_after_reset = conn.execute(
+                "select m.message_id,m.run_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
+                "e.old_lead_days,e.new_lead_days,sp.lead_days "
+                "from inventory.supplier_messages m left join inventory.supplier_message_effects e using(message_id) "
+                "left join inventory.supplier_products sp on (sp.supplier_id,sp.sku)=(m.supplier_id,m.sku) "
+                "where m.run_id=%s order by m.message_id", (run_id,)
+            ).fetchall()
+            self.assertEqual(first, prior_after_reset)
+            # Identical initial state/date/seed keeps content deterministic while
+            # per-run IDs and evidence associations remain distinct.
+            self.assertEqual([row[2:] for row in first], [row[2:] for row in second])
         finally:
             conn.rollback()
             conn.close()

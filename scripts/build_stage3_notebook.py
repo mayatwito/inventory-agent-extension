@@ -10,7 +10,7 @@ from typing import Any
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OUTPUT = ROOT / "notebooks" / "stage3_inventory_agent.ipynb"
+OUTPUT = ROOT / "notebooks" / "stage3_inventory_agent_extension.ipynb"
 MODEL_TOOLS = (
     "list_inventory", "get_sales_history", "get_supplier_options", "get_supplier_messages",
     "estimate_demand", "calculate_eoq", "reorder_point", "predict_stockout",
@@ -62,13 +62,13 @@ def inline_source(path: str) -> str:
 def build_notebook() -> dict[str, Any]:
     install = "%pip install -q " + " \\\n    ".join(PINNED_PACKAGES)
     cells = [
-        markdown_cell("""# Stage 3 — Explicit LangGraph Inventory Agent
+        markdown_cell("""# Stage 3 Extension — Explicit LangGraph Inventory Agent
 
-This notebook runs the single-agent Stage 3 workflow using the tested inventory tools. It is self-contained at runtime: it does not download project files or import repository modules.
+This separately named extension notebook runs the existing single-agent Stage 3 workflow against the isolated extension Supabase project. It is self-contained for the agent runtime. Its Gradio cell loads the matching Python source from `inventory_agent_extension_submission.zip`; it never downloads or edits the previously submitted `stage3_inventory_agent.ipynb`.
 
 **Safety and operation:** all supplier actions are simulated database writes; no real supplier is contacted. The agent receives exactly 14 model tools. Scenario reset, simulated clock advancement, receipt, connection strings, and credentials are notebook-only controls. Clock advancement records daily sales through the day before the displayed target date, receives due orders before sales on a processed date, and stores unmet demand separately. Each human clock request has a UUID idempotency key; retry with the same key after an uncertain result. Do not execute the reset cell unless you intend to replace the current demo run. The checkpoint URI must use a dedicated checkpoint role with role-scoped RLS policies; it must not use `service_role` or the model-facing Supabase key.
 
-The installer cell pins the project dependency versions. Select Python 3.12 in the Colab runtime. Required secrets are read from Colab Secrets and never displayed. `SUPABASE_ADMIN_DATABASE_URL` is an additional facilitator-only secret required only by the reset and clock-advance cells. Set `SUPPLIER_MESSAGE_SEED` in the runtime (default `2026`) to reproduce generated supplier messages from the same initial state.
+The installer cell pins the project dependency versions, including Gradio. Select Python 3.12 in Colab. Required secrets are read from Colab Secrets and never displayed: `OPENAI_API_KEY`, `OPENAI_MODEL`, `SUPABASE_URL`, `SUPABASE_PROJECT_REF`, `SUPABASE_KEY`, and `SUPABASE_DB_URI`. `SUPABASE_PROJECT_REF` must match both the API URL and checkpoint database URI. `SUPABASE_ADMIN_DATABASE_URL` is an additional facilitator-only secret required only by reset and clock controls. Set `SUPPLIER_MESSAGE_SEED` (default `2026`) to reproduce generated supplier messages from the same initial state.
 
 The Session ID cell generates a new unique `THREAD_ID` the first time you run it. Save the printed ID. After a runtime restart, replace the generator expression with that exact saved ID to resume the checkpointed conversation. After resetting the scenario, use the newly printed ID and save it in that cell. Starting or resetting a scenario must use a new thread ID."""),
         code_cell("import sys\nif sys.version_info[:2] != (3, 12):\n    raise RuntimeError('This notebook requires a Python 3.12 Colab runtime before installing packages.')\nprint('Python 3.12 runtime: PASS')\n"),
@@ -89,6 +89,8 @@ The Session ID cell generates a new unique `THREAD_ID` the first time you run it
         code_cell(inline_source("inventory_agent/stage3_colab.py")),
         markdown_cell("## Connect and validate before running a scenario\n\nThis cell reads the required secrets, makes one read-only inventory access check, validates the pre-applied checkpoint migration and its dedicated role, then makes one minimal forced tool-call probe. The probe is not executed through `ToolNode`; it verifies model access/tool support before scenario prompts. It may incur a small model API charge. The notebook never calls `PostgresSaver.setup()` and does not upgrade checkpoint tables."),
         code_cell("RUNTIME = initialize_colab_runtime()\nSUPABASE_CLIENT = RUNTIME['supabase_client']\nINVENTORY_SERVICE = RUNTIME['service']\nCHECKPOINT_POOL = RUNTIME['checkpoint_pool']\nCHECKPOINTER = RUNTIME['checkpointer']\nMODEL = RUNTIME['model']\nMODEL_TOOLS = RUNTIME['tools']\nGRAPH = RUNTIME['graph']\nACTIVE_SCENARIO = RUNTIME['active_scenario']\nprint('Supabase inventory context and zero-row Data API reads: PASS')\nprint('Checkpoint schema, dedicated role, RLS policies, and migration v0–9: PASS')\nprint('Selected model access and tool-calling support: PASS')\nprint(f'Model-facing tools exposed: {len(MODEL_TOOLS)}')\n"),
+        markdown_cell("## Gradio browser interface from the extension source package\n\nUpload the matching extension archive when prompted. This installs no system infrastructure; Python dependencies were pinned in the notebook installer cell. The interface uses the already validated runtime and stays private (`share=False`)."),
+        code_cell("from pathlib import Path\nimport sys, zipfile\nfrom google.colab import files, output\n\nSOURCE_ARCHIVE = Path('/content/inventory_agent_extension_submission.zip')\nif not SOURCE_ARCHIVE.exists():\n    uploaded = files.upload()\n    if SOURCE_ARCHIVE.name not in uploaded:\n        raise RuntimeError('Upload inventory_agent_extension_submission.zip from this assignment.')\nSOURCE_ROOT = Path('/content/inventory-agent-extension')\nwith zipfile.ZipFile(SOURCE_ARCHIVE) as archive:\n    archive.extractall(SOURCE_ROOT)\nsys.path.insert(0, str(SOURCE_ROOT))\nfrom inventory_agent.gradio_app import create_app\nGRADIO_APP = create_app(RUNTIME)\nGRADIO_APP.launch(server_name='0.0.0.0', server_port=7860, share=False, prevent_thread_lock=True)\noutput.serve_kernel_port_as_iframe(7860, height=900)\n"),
         markdown_cell("## Session ID — generate once, reuse to resume"),
         code_cell("SCENARIO = ACTIVE_SCENARIO\n# Run once for a fresh unique ID. Save the printed value.\n# After a runtime restart, replace this expression with the saved ID as a string.\nTHREAD_ID = new_thread_id(SCENARIO)\nprint('Active scenario:', SCENARIO)\nprint('Thread ID:', THREAD_ID)\n"),
         markdown_cell("## Scenario prompts and acceptance checks\n\nPrompts are examples only. Choose the relevant prompt below. `check_notebook_run` verifies that only the approved tools ran and that analysis-only requests did not call order-write tools. `check_database_outcome` separately checks persisted budget and cumulative SKU caps."),
@@ -124,7 +126,7 @@ The Session ID cell generates a new unique `THREAD_ID` the first time you run it
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--check", action="store_true", help="fail if the notebook differs from current sources")
+    parser.add_argument("--check", action="store_true", help="fail if the extension notebook differs from current sources")
     args = parser.parse_args()
     notebook = build_notebook()
     rendered = json.dumps(notebook, indent=2, ensure_ascii=False) + "\n"

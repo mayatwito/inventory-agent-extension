@@ -8,14 +8,15 @@ from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
 ROOT = Path(__file__).resolve().parents[1]
-ARCHIVE = ROOT / "inventory_agent_stage3_submission.zip"
+ARCHIVE = ROOT / "inventory_agent_extension_submission.zip"
 FILES = [
     Path(".python-version"), Path("README.md"), Path("SECURITY_NOTES.md"),
     Path("requirements.txt"), Path("pyproject.toml"), Path("sanity_checks.sql"),
-    Path("migrations/versions.md"), Path("notebooks/stage3_inventory_agent.ipynb"),
+    Path("migrations/versions.md"), Path("notebooks/stage3_inventory_agent_extension.ipynb"),
     Path("scripts/build_stage3_notebook.py"), Path("scripts/package_submission.py"),
-    Path("submission/scenario_report.md"),
+    Path("submission/scenario_report.md"), Path("scenarios.md"),
 ]
+FILES += sorted(p.relative_to(ROOT) for p in (ROOT / "prompts").glob("*.md"))
 FILES += sorted(p.relative_to(ROOT) for p in (ROOT / "migrations").glob("*.sql"))
 FILES += sorted(p.relative_to(ROOT) for p in (ROOT / "inventory_agent").glob("*.py"))
 FILES += sorted(p.relative_to(ROOT) for p in (ROOT / "tests").glob("*.py"))
@@ -26,7 +27,7 @@ JWT_LIKE = re.compile(r"eyJ[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{16,}")
 
 
 def main() -> None:
-    notebook = json.loads((ROOT / "notebooks/stage3_inventory_agent.ipynb").read_text(encoding="utf-8"))
+    notebook = json.loads((ROOT / "notebooks/stage3_inventory_agent_extension.ipynb").read_text(encoding="utf-8"))
     assert all(not cell.get("outputs") for cell in notebook["cells"] if cell["cell_type"] == "code")
     python_guard = "".join(notebook["cells"][1]["source"])
     install = "".join(notebook["cells"][2]["source"])
@@ -51,8 +52,10 @@ def main() -> None:
     with ZipFile(ARCHIVE) as archive:
         names = archive.namelist()
         assert not any(part in {".venv", ".git", "__pycache__", ".pytest_cache", ".mypy_cache"} for n in names for part in Path(n).parts)
-        assert "notebooks/stage3_inventory_agent.ipynb" in names
+        assert "notebooks/stage3_inventory_agent_extension.ipynb" in names
         assert "submission/scenario_report.md" in names
+        assert "scenarios.md" in names
+        assert any(name.startswith("prompts/") and name.endswith(".md") for name in names)
     print(f"Created {ARCHIVE.name} with {len(FILES)} files; excluded environments, VCS, caches, and secret files.")
 
 

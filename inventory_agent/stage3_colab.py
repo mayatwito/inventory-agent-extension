@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from typing import Any
 from urllib.parse import urlparse
@@ -10,7 +11,7 @@ from urllib.parse import urlparse
 from .client import create_supabase_client
 from .service import InventoryService
 from .stage3_agent import build_inventory_graph, read_existing_orders, validate_model_tool_support
-from .stage3_checkpoint import EXPECTED_SUPABASE_REF, open_checkpoint_store
+from .stage3_checkpoint import open_checkpoint_store
 from .tools import build_model_tools
 
 
@@ -18,6 +19,7 @@ REQUIRED_COLAB_SECRETS = (
     "OPENAI_API_KEY",
     "OPENAI_MODEL",
     "SUPABASE_URL",
+    "SUPABASE_PROJECT_REF",
     "SUPABASE_KEY",
     "SUPABASE_DB_URI",
 )
@@ -44,8 +46,9 @@ def load_colab_secrets() -> dict[str, str]:
         hostname = (urlparse(values["SUPABASE_URL"]).hostname or "").lower()
     except Exception:
         hostname = ""
-    if hostname != f"{EXPECTED_SUPABASE_REF}.supabase.co":
-        raise RuntimeError("SUPABASE_URL must identify the inventory-agent project")
+    project_ref = values["SUPABASE_PROJECT_REF"]
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or hostname != f"{project_ref}.supabase.co":
+        raise RuntimeError("SUPABASE_URL and SUPABASE_PROJECT_REF must identify the same project")
     if not values["OPENAI_MODEL"] or any(char.isspace() for char in values["OPENAI_MODEL"]):
         raise RuntimeError("OPENAI_MODEL must name one model available to this OpenAI account")
     # Stage 2's existing constructor reads these two secrets from environment or
@@ -93,8 +96,9 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
         hostname = (urlparse(secrets["SUPABASE_URL"]).hostname or "").lower()
     except Exception:
         hostname = ""
-    if hostname != f"{EXPECTED_SUPABASE_REF}.supabase.co":
-        raise RuntimeError("SUPABASE_URL must identify the inventory-agent project")
+    project_ref = secrets.get("SUPABASE_PROJECT_REF", "")
+    if not re.fullmatch(r"[a-z0-9]{20}", project_ref) or hostname != f"{project_ref}.supabase.co":
+        raise RuntimeError("SUPABASE_URL and SUPABASE_PROJECT_REF must identify the same project")
     if any(char.isspace() for char in secrets["OPENAI_MODEL"]):
         raise RuntimeError("OPENAI_MODEL must name one model available to this OpenAI account")
     os.environ["SUPABASE_URL"] = secrets["SUPABASE_URL"]
@@ -117,7 +121,9 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
 
     # Validate the pre-applied PostgresSaver 3.2.1 migration and dedicated role;
     # this check does not call PostgresSaver.setup() or modify database objects.
-    checkpoint_pool, checkpointer = open_checkpoint_store(secrets["SUPABASE_DB_URI"])
+    checkpoint_pool, checkpointer = open_checkpoint_store(
+        secrets["SUPABASE_DB_URI"], expected_project_ref=project_ref
+    )
     try:
         model = create_chat_model(secrets)
         tools = build_model_tools(service)

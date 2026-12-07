@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Callable
 
 
@@ -19,6 +20,8 @@ def validate_checkpoint_uri(db_uri: str, expected_project_ref: str = EXPECTED_SU
     except Exception:
         raise ValueError("SUPABASE_DB_URI is not a valid PostgreSQL connection URI") from None
 
+    if not re.fullmatch(r"[a-z0-9]{20}", expected_project_ref):
+        raise ValueError("SUPABASE_PROJECT_REF must be a valid Supabase project reference")
     host = str(options.get("host", "")).lower()
     port = str(options.get("port", ""))
     sslmode = str(options.get("sslmode", "")).lower()
@@ -30,7 +33,7 @@ def validate_checkpoint_uri(db_uri: str, expected_project_ref: str = EXPECTED_SU
     if sslmode not in {"require", "verify-ca", "verify-full"}:
         raise ValueError("SUPABASE_DB_URI must require SSL")
     if not username.endswith("." + expected_project_ref):
-        raise ValueError("SUPABASE_DB_URI must route to the inventory-agent Supabase project")
+        raise ValueError("SUPABASE_DB_URI must route to the configured Supabase project")
 
 
 def _validate_checkpoint_role_and_migrations(connection: Any, saver_type: Any) -> None:
@@ -122,11 +125,12 @@ def _validate_checkpoint_role_and_migrations(connection: Any, saver_type: Any) -
 def open_checkpoint_store(
     db_uri: str,
     *,
+    expected_project_ref: str = EXPECTED_SUPABASE_REF,
     pool_factory: Callable[..., Any] | None = None,
     saver_type: Any | None = None,
 ) -> tuple[Any, Any]:
     """Open a persistent session pool and verify migration state without setup()."""
-    validate_checkpoint_uri(db_uri)
+    validate_checkpoint_uri(db_uri, expected_project_ref)
     if pool_factory is None:
         from psycopg_pool import ConnectionPool
 

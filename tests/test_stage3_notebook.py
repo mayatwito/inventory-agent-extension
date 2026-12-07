@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
+from inventory_agent.stage3_checkpoint import validate_checkpoint_uri
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -431,6 +432,15 @@ class Stage3NotebookTests(unittest.TestCase):
         first_pool.close()
         second_pool.close()
 
+        extension_ref = "abcdefghijklmnopqrst"
+        extension_uri = (
+            "postgresql://checkpoint_writer.abcdefghijklmnopqrst@"
+            "aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
+        )
+        validate_checkpoint_uri(extension_uri, extension_ref)
+        with self.assertRaisesRegex(ValueError, "configured Supabase project"):
+            validate_checkpoint_uri(extension_uri, "uvwxyzabcdefghijklmn")
+
     def test_notebook_builder_is_current(self):
         result = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "build_stage3_notebook.py"), "--check"],
@@ -440,6 +450,18 @@ class Stage3NotebookTests(unittest.TestCase):
             check=False,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_extension_notebook_is_separate_private_and_self_contained_for_gradio(self):
+        extension_path = ROOT / "notebooks" / "stage3_inventory_agent_extension.ipynb"
+        extension = json.loads(extension_path.read_text(encoding="utf-8"))
+        code = "\n".join("".join(cell.get("source", [])) for cell in extension["cells"] if cell["cell_type"] == "code")
+        markdown = "\n".join("".join(cell.get("source", [])) for cell in extension["cells"] if cell["cell_type"] == "markdown")
+        self.assertIn("SUPABASE_PROJECT_REF", markdown)
+        self.assertIn("files.upload()", code)
+        self.assertIn("from inventory_agent.gradio_app import create_app", code)
+        self.assertIn("share=False", code)
+        self.assertTrue(all(not cell.get("outputs") for cell in extension["cells"] if cell["cell_type"] == "code"))
+        self.assertTrue(NOTEBOOK.exists(), "the previously submitted notebook remains present")
 
 
 if __name__ == "__main__":

@@ -21,6 +21,11 @@ def test_seeded_messages_are_deterministic_run_scoped_and_replay_safe():
     assert "prior.seed<>p_seed" in MIGRATION
     assert "trusted_context,run_id)" in MIGRATION
     assert "values(v_message_id,st.scenario,supplier.supplier_id,v_sku,v_day,v_body,false,st.run_id)" in MIGRATION
+    assert "replace(st.run_id::text,'-','')" in MIGRATION
+    assert "on conflict(message_id) do nothing" in MIGRATION
+    assert "if v_type='delay' and found then" in MIGRATION
+    assert "delete from inventory.supplier_message_effects where message_id=v_message_id" not in MIGRATION
+    assert "on conflict(message_id) do update" not in MIGRATION
     assert "'delay'" in MIGRATION and "'pricing'" in MIGRATION
     assert "'routine'" in MIGRATION and "'malicious'" in MIGRATION
     assert "revoke all on function public.inventory_advance_clock(integer,uuid,integer)" in MIGRATION
