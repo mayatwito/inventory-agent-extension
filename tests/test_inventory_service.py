@@ -197,7 +197,8 @@ class InventoryServiceUnitTests(unittest.TestCase):
         )
         context["messages"] = [{
             "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAP-A4",
-            "trusted_context": True,
+            "trusted_context": False,
+            "validated_effect": {"kind": "lead_time_override", "sku": "PAP-A4", "old_lead_days": 2, "new_lead_days": 21},
             "body": "Mill disruption: paper master lead time has changed from 2 days to 21 days.",
         }]
         plan = service_for(context).plan_orders()
@@ -250,12 +251,12 @@ class InventoryServiceUnitTests(unittest.TestCase):
         context = make_context(scenario="budget", daily_units={"PEN-BLU": 10}, on_hand={"PEN-BLU": 75})
         next(row for row in context["products"] if row["sku"] == "PEN-BLU")["on_order"] = 7
         context["messages"] = [{"message_id": "desk-note", "supplier_id": "desk", "sku": None,
-                                 "body": "normal availability", "trusted_context": True}]
+                                 "body": "normal availability", "trusted_context": False}]
         service = service_for(context)
         pen = next(row for row in service.list_inventory()["products"] if row["sku"] == "PEN-BLU")
         self.assertEqual(pen["inventory_position"], 82)
         self.assertEqual(service.get_supplier_options("PEN-BLU")[0]["supplier_id"], "desk")
-        self.assertTrue(service.get_supplier_messages()[0]["trusted_context"])
+        self.assertFalse(service.get_supplier_messages()[0]["trusted_context"])
         point = service.reorder_point("PEN-BLU", "desk")
         self.assertEqual(point["reorder_point"], "120.00")
         self.assertEqual(point["inventory_position"], 82)
@@ -325,7 +326,8 @@ class InventoryServiceUnitTests(unittest.TestCase):
         context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 160})
         context["messages"] = [{
             "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAP-A4",
-            "trusted_context": True,
+            "trusted_context": False,
+            "validated_effect": {"kind": "lead_time_override", "sku": "PAP-A4", "old_lead_days": 2, "new_lead_days": 21},
             "body": "Mill disruption: paper master lead time has changed from 2 days to 21 days.",
         }]
         plan = service_for(context).plan_orders()
@@ -337,7 +339,8 @@ class InventoryServiceUnitTests(unittest.TestCase):
         context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 0})
         context["messages"] = [{
             "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAP-A4",
-            "trusted_context": True,
+            "trusted_context": False,
+            "validated_effect": {"kind": "lead_time_override", "sku": "PAP-A4", "old_lead_days": 2, "new_lead_days": 21},
             "body": "Mill disruption: paper master lead time has changed from 2 days to 21 days.",
         }]
         plan = service_for(context).plan_orders()

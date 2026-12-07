@@ -165,11 +165,12 @@ def create_app(runtime: Mapping[str, Any] | None = None) -> Any:
             if not 1 <= days <= 30:
                 return browser_session, "Clock advancement must be between 1 and 30 days."
             active = _session(browser_session, scenario)
+            seed = int(active_runtime.get("supplier_message_seed", 2026))
             pending = active.get("pending_clock")
-            if pending and pending["days"] != days:
-                return active, "A previous clock request is unresolved; retry it with the same day count."
+            if pending and (pending["days"] != days or pending.get("seed", seed) != seed):
+                return active, "A previous clock request is unresolved; retry it with the same day count and supplier-message seed."
             if not pending:
-                active["pending_clock"] = {"request_id": str(uuid4()), "days": days}
+                active["pending_clock"] = {"request_id": str(uuid4()), "days": days, "seed": seed}
             return active, "Clock request saved; advancing the simulated date…"
 
         def advance_clock(
@@ -193,6 +194,7 @@ def create_app(runtime: Mapping[str, Any] | None = None) -> Any:
                     days,
                     service,
                     idempotency_key=active["pending_clock"]["request_id"],
+                    message_seed=int(pending.get("seed", active_runtime.get("supplier_message_seed", 2026))),
                     admin_dsn_provider=_runtime_admin_secret,
                 )
                 summary, database_state = _dashboard(active_runtime)

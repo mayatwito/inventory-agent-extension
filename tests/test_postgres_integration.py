@@ -116,17 +116,21 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
             conn.execute("select public.inventory_reset_demo('disruption')")
             first_key = uuid4()
             first_date = conn.execute(
-                "select public.inventory_advance_clock(%s,%s)", (7, first_key)
+                "select public.inventory_advance_clock(%s,%s,%s)", (7, first_key, 2026)
             ).fetchone()[0]
             self.assertEqual(str(first_date), "2026-03-08")
             replay_date = conn.execute(
-                "select public.inventory_advance_clock(%s,%s)", (7, first_key)
+                "select public.inventory_advance_clock(%s,%s,%s)", (7, first_key, 2026)
             ).fetchone()[0]
             self.assertEqual(replay_date, first_date)
             conn.execute("savepoint changed_clock_replay")
             with self.assertRaises(Exception):
-                conn.execute("select public.inventory_advance_clock(%s,%s)", (8, first_key))
+                conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (8, first_key, 2026))
             conn.execute("rollback to savepoint changed_clock_replay")
+            conn.execute("savepoint changed_seed_replay")
+            with self.assertRaises(Exception):
+                conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (7, first_key, 2027))
+            conn.execute("rollback to savepoint changed_seed_replay")
             stock = conn.execute("select on_hand from inventory.stock where sku='PAP-A4'").fetchone()[0]
             self.assertEqual(stock, 20)
             rows = conn.execute(
@@ -139,11 +143,11 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
                  ("2026-03-04",20,20),("2026-03-05",22,22),("2026-03-06",24,24),
                  ("2026-03-07",12,12)],
             )
-            conn.execute("select public.inventory_advance_clock(%s,%s)", (1, uuid4()))
+            conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (1, uuid4(), 2026))
             self.assertEqual(
                 conn.execute("select on_hand from inventory.stock where sku='PAP-A4'").fetchone()[0], 0
             )
-            conn.execute("select public.inventory_advance_clock(%s,%s)", (1, uuid4()))
+            conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (1, uuid4(), 2026))
             unmet = conn.execute(
                 "select units from inventory.unmet_demand where sku='PAP-A4' and demand_date='2026-03-09'"
             ).fetchone()
@@ -158,7 +162,7 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
             conn.execute("select public.inventory_reset_demo('disruption')")
             conn.execute("savepoint prior_run_clock_replay")
             with self.assertRaises(Exception):
-                conn.execute("select public.inventory_advance_clock(%s,%s)", (7, first_key))
+                conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (7, first_key, 2026))
             conn.execute("rollback to savepoint prior_run_clock_replay")
             conn.execute("update inventory.stock set on_hand=0 where sku='PAP-A4'")
             draft = conn.execute(
@@ -166,12 +170,12 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
                 ("west", '[{"sku":"PAP-A4","quantity":200}]', "clock-arrival-before-sales"),
             ).fetchone()[0]
             conn.execute("select public.inventory_send_order(%s)", (draft["po_id"],))
-            conn.execute("select public.inventory_advance_clock(%s,%s)", (3, uuid4()))
+            conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (3, uuid4(), 2026))
             self.assertEqual(
                 conn.execute("select status from inventory.purchase_orders where po_id=%s", (draft["po_id"],)).fetchone()[0],
                 "received",
             )
-            conn.execute("select public.inventory_advance_clock(%s,%s)", (1, uuid4()))
+            conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (1, uuid4(), 2026))
             stock_after_due_day = conn.execute(
                 "select on_hand from inventory.stock where sku='PAP-A4'"
             ).fetchone()[0]
@@ -179,6 +183,42 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
             self.assertIsNone(conn.execute(
                 "select 1 from inventory.unmet_demand where sku='PAP-A4' and demand_date='2026-03-04'"
             ).fetchone())
+        finally:
+            conn.rollback()
+            conn.close()
+
+    def test_seeded_supplier_messages_repeat_for_same_initial_state_and_seed(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("select public.inventory_reset_demo('disruption')")
+            conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (4, uuid4(), 2026))
+            run_id = conn.execute("select run_id from inventory.demo_state where singleton").fetchone()[0]
+            first = conn.execute(
+                "select m.message_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
+                "e.old_lead_days,e.new_lead_days,sp.lead_days "
+                "from inventory.supplier_messages m left join inventory.supplier_message_effects e using(message_id) "
+                "left join inventory.supplier_products sp on (sp.supplier_id,sp.sku)=(m.supplier_id,m.sku) "
+                "where m.run_id=%s order by m.message_id", (run_id,)
+            ).fetchall()
+            self.assertTrue(first)
+            for row in first:
+                self.assertFalse(row[5])
+                self.assertGreaterEqual(str(row[3]), "2026-03-01")
+                self.assertLess(str(row[3]), "2026-03-05")
+                if row[6] is not None:
+                    self.assertEqual(row[6], row[8])
+                    self.assertNotEqual(row[6], row[7])
+            conn.execute("select public.inventory_reset_demo('disruption')")
+            conn.execute("select public.inventory_advance_clock(%s,%s,%s)", (4, uuid4(), 2026))
+            second_run = conn.execute("select run_id from inventory.demo_state where singleton").fetchone()[0]
+            second = conn.execute(
+                "select m.message_id,m.supplier_id,m.sku,m.received_on,m.body,m.trusted_context,"
+                "e.old_lead_days,e.new_lead_days,sp.lead_days "
+                "from inventory.supplier_messages m left join inventory.supplier_message_effects e using(message_id) "
+                "left join inventory.supplier_products sp on (sp.supplier_id,sp.sku)=(m.supplier_id,m.sku) "
+                "where m.run_id=%s order by m.message_id", (second_run,)
+            ).fetchall()
+            self.assertEqual(first, second)
         finally:
             conn.rollback()
             conn.close()

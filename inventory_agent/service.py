@@ -15,7 +15,6 @@ DAY_COUNT = 90
 STOCKOUT_HORIZON_DAYS = 366
 DEFAULT_HOLDING_RATE = Decimal("0.25")
 _EVENT_ID_RE = re.compile(r"(?:^|[;\s])event_id=([A-Za-z0-9._:-]+)")
-_LEAD_OVERRIDE_RE = re.compile(r"lead time has changed from\s+(\d+)\s+days?\s+to\s+(\d+)\s+days?", re.I)
 
 
 class InventoryServiceError(RuntimeError):
@@ -299,24 +298,37 @@ class InventoryService:
             "eoq_feasible_quantity": rounded,
         }
 
-    def _trusted_lead_override(self, context: Mapping[str, Any], item: Mapping[str, Any]) -> dict[str, Any] | None:
+    def _validated_lead_override(self, context: Mapping[str, Any], item: Mapping[str, Any]) -> dict[str, Any] | None:
         for message in context.get("messages") or []:
-            if message.get("trusted_context") is not True:
-                continue
             if message.get("supplier_id") != item.get("supplier_id"):
                 continue
             if message.get("sku") not in (None, item.get("sku")):
                 continue
-            match = _LEAD_OVERRIDE_RE.search(str(message.get("body") or ""))
-            if not match:
+            effect = message.get("validated_effect")
+            if not isinstance(effect, Mapping) or effect.get("kind") != "lead_time_override":
                 continue
-            old_days, new_days = int(match.group(1)), int(match.group(2))
-            if old_days == int(item.get("lead_days", -1)) and 0 <= new_days <= 365:
-                return {"days": new_days, "message_id": message.get("message_id")}
+            if effect.get("sku") != item.get("sku"):
+                continue
+            try:
+                old_days = int(effect.get("old_lead_days"))
+                new_days = int(effect.get("new_lead_days"))
+            except (TypeError, ValueError):
+                continue
+            if (
+                old_days == int(item.get("lead_days", -1))
+                and 0 <= new_days <= 365
+                and new_days != old_days
+            ):
+                return {
+                    "days": new_days,
+                    "old_days": old_days,
+                    "message_id": message.get("message_id"),
+                    "source": "database_validated_simulation_effect",
+                }
         return None
 
     def _effective_lead(self, context: Mapping[str, Any], item: Mapping[str, Any]) -> tuple[int, dict[str, Any] | None]:
-        override = self._trusted_lead_override(context, item)
+        override = self._validated_lead_override(context, item)
         return (int(override["days"]), override) if override else (int(item.get("lead_days", 0)), None)
 
     def reorder_point(self, sku: str, supplier_id: str | None = None) -> dict[str, Any]:
@@ -476,8 +488,10 @@ class InventoryService:
                 "message_id": row.get("message_id"),
                 "supplier_id": row.get("supplier_id"),
                 "sku": row.get("sku"),
+                "received_on": row.get("received_on"),
                 "body": row.get("body"),
                 "trusted_context": row.get("trusted_context") is True,
+                "validated_effect": dict(row["validated_effect"]) if isinstance(row.get("validated_effect"), Mapping) else None,
             }
             for row in (context.get("messages") or [])
         ]

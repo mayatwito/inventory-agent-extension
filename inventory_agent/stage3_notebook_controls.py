@@ -41,11 +41,14 @@ def advance_scenario_clock(
     service: Any,
     *,
     idempotency_key: str,
+    message_seed: int = 2026,
     admin_dsn_provider: Callable[[], str] | None = None,
 ) -> str:
     """Advance only through the facilitator RPC; the model has no clock tool."""
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
         raise ValueError("days must be an integer from 1 to 30")
+    if isinstance(message_seed, bool) or not isinstance(message_seed, int) or not 0 <= message_seed <= 2147483647:
+        raise ValueError("message_seed must be an integer from 0 to 2147483647")
     try:
         request_id = str(UUID(idempotency_key))
     except (ValueError, TypeError, AttributeError):
@@ -65,7 +68,7 @@ def advance_scenario_clock(
     try:
         with psycopg.connect(str(admin_uri), autocommit=True) as connection:
             value = connection.execute(
-                "select public.inventory_advance_clock(%s,%s)", (days, request_id)
+                "select public.inventory_advance_clock(%s,%s,%s)", (days, request_id, message_seed)
             ).fetchone()[0]
     except Exception:
         raise RuntimeError("Clock advancement failed; database details were omitted") from None

@@ -49,7 +49,7 @@ begin
     ('inventory_send_order','public.inventory_send_order(bigint)',true),
     ('inventory_receive_due_orders','public.inventory_receive_due_orders()',true),
     ('inventory_record_decision','public.inventory_record_decision(text,text,bigint)',true),
-    ('inventory_advance_clock','public.inventory_advance_clock(integer,uuid)',false),
+    ('inventory_advance_clock','public.inventory_advance_clock(integer,uuid,integer)',false),
     ('inventory_reset_demo','public.inventory_reset_demo(text)',false)
   ), actual as (
     select e.function_name, e.service_expected, p.oid,

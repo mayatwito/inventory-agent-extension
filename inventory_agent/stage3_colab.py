@@ -179,4 +179,13 @@ def initialize_environment_runtime() -> dict[str, Any]:
     secrets = {name: os.environ.get(name, "").strip() for name in names}
     # The facilitator URI is optional until reset or clock advancement is used.
     secrets.pop("SUPABASE_ADMIN_DATABASE_URL")
-    return initialize_runtime(secrets)
+    seed_text = os.environ.get("SUPPLIER_MESSAGE_SEED", "2026").strip()
+    try:
+        message_seed = int(seed_text)
+    except ValueError:
+        raise RuntimeError("SUPPLIER_MESSAGE_SEED must be an integer from 0 to 2147483647") from None
+    if not 0 <= message_seed <= 2147483647:
+        raise RuntimeError("SUPPLIER_MESSAGE_SEED must be an integer from 0 to 2147483647")
+    runtime = initialize_runtime(secrets)
+    runtime["supplier_message_seed"] = message_seed
+    return runtime

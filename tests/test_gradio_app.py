@@ -41,6 +41,8 @@ def test_gradio_interface_uses_browser_state_and_human_only_controls():
     assert "def prepare_clock_request" in source
     assert "pending_clock" in source
     assert "idempotency_key=active[\"pending_clock\"][\"request_id\"]" in source
+    assert '"seed": seed' in source
+    assert 'pending.get("seed", active_runtime.get("supplier_message_seed", 2026))' in source
     assert ").then(\n            advance_clock" in source
     assert "build_model_tools" not in source
 
