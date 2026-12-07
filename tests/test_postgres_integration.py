@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import os
 import unittest
+from uuid import uuid4
 
 
 TEST_DSN = os.environ.get("TEST_DATABASE_URL")
@@ -104,6 +105,80 @@ class PostgresRpcIntegrationTests(unittest.TestCase):
             with self.assertRaises(Exception):
                 conn.execute("select public.inventory_reset_demo('budget')")
             conn.execute("rollback to savepoint privileged_reset")
+        finally:
+            conn.rollback()
+            conn.close()
+
+    def test_clock_records_sales_unmet_demand_and_receives_before_due_day_sales(self) -> None:
+        """Exercise the new clock migration inside a transaction that always rolls back."""
+        conn = self._connect()
+        try:
+            conn.execute("select public.inventory_reset_demo('disruption')")
+            first_key = uuid4()
+            first_date = conn.execute(
+                "select public.inventory_advance_clock(%s,%s)", (7, first_key)
+            ).fetchone()[0]
+            self.assertEqual(str(first_date), "2026-03-08")
+            replay_date = conn.execute(
+                "select public.inventory_advance_clock(%s,%s)", (7, first_key)
+            ).fetchone()[0]
+            self.assertEqual(replay_date, first_date)
+            conn.execute("savepoint changed_clock_replay")
+            with self.assertRaises(Exception):
+                conn.execute("select public.inventory_advance_clock(%s,%s)", (8, first_key))
+            conn.execute("rollback to savepoint changed_clock_replay")
+            stock = conn.execute("select on_hand from inventory.stock where sku='PAP-A4'").fetchone()[0]
+            self.assertEqual(stock, 20)
+            rows = conn.execute(
+                "select sales_date,demand_units,units_sold from inventory.simulated_sales "
+                "where sku='PAP-A4' order by sales_date"
+            ).fetchall()
+            self.assertEqual(
+                [(str(day), demand, sold) for day, demand, sold in rows],
+                [("2026-03-01",20,20),("2026-03-02",22,22),("2026-03-03",20,20),
+                 ("2026-03-04",20,20),("2026-03-05",22,22),("2026-03-06",24,24),
+                 ("2026-03-07",12,12)],
+            )
+            conn.execute("select public.inventory_advance_clock(%s,%s)", (1, uuid4()))
+            self.assertEqual(
+                conn.execute("select on_hand from inventory.stock where sku='PAP-A4'").fetchone()[0], 0
+            )
+            conn.execute("select public.inventory_advance_clock(%s,%s)", (1, uuid4()))
+            unmet = conn.execute(
+                "select units from inventory.unmet_demand where sku='PAP-A4' and demand_date='2026-03-09'"
+            ).fetchone()
+            self.assertEqual(unmet[0], 22)
+            context = conn.execute("select public.inventory_get_context()").fetchone()[0]
+            march_sales = [r for r in context["recent_sales"] if r["sku"] == "PAP-A4" and r["sales_date"] >= "2026-03-01"]
+            self.assertEqual(len(march_sales), 9)
+            self.assertEqual(sum(row["units"] for row in march_sales), 160)
+            self.assertEqual(str(context["simulated_date"]), "2026-03-10")
+
+            # A sent order due March 4 must arrive before the March 4 sales event.
+            conn.execute("select public.inventory_reset_demo('disruption')")
+            conn.execute("savepoint prior_run_clock_replay")
+            with self.assertRaises(Exception):
+                conn.execute("select public.inventory_advance_clock(%s,%s)", (7, first_key))
+            conn.execute("rollback to savepoint prior_run_clock_replay")
+            conn.execute("update inventory.stock set on_hand=0 where sku='PAP-A4'")
+            draft = conn.execute(
+                "select public.inventory_create_draft(%s,%s::jsonb,%s)",
+                ("west", '[{"sku":"PAP-A4","quantity":200}]', "clock-arrival-before-sales"),
+            ).fetchone()[0]
+            conn.execute("select public.inventory_send_order(%s)", (draft["po_id"],))
+            conn.execute("select public.inventory_advance_clock(%s,%s)", (3, uuid4()))
+            self.assertEqual(
+                conn.execute("select status from inventory.purchase_orders where po_id=%s", (draft["po_id"],)).fetchone()[0],
+                "received",
+            )
+            conn.execute("select public.inventory_advance_clock(%s,%s)", (1, uuid4()))
+            stock_after_due_day = conn.execute(
+                "select on_hand from inventory.stock where sku='PAP-A4'"
+            ).fetchone()[0]
+            self.assertEqual(stock_after_due_day, 178)
+            self.assertIsNone(conn.execute(
+                "select 1 from inventory.unmet_demand where sku='PAP-A4' and demand_date='2026-03-04'"
+            ).fetchone())
         finally:
             conn.rollback()
             conn.close()

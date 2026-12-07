@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import defaultdict
 from datetime import datetime, timezone
 from decimal import Decimal
-from uuid import uuid4
+from uuid import UUID, uuid4
 from typing import Any, Callable
 
 from .stage3_agent import EXPECTED_MODEL_TOOL_NAMES, check_run_acceptance, read_existing_orders
@@ -37,11 +37,19 @@ def reset_scenario_for_notebook(service: Any, scenario: str) -> tuple[str, str]:
 
 
 def advance_scenario_clock(
-    days: int, service: Any, *, admin_dsn_provider: Callable[[], str] | None = None
+    days: int,
+    service: Any,
+    *,
+    idempotency_key: str,
+    admin_dsn_provider: Callable[[], str] | None = None,
 ) -> str:
     """Advance only through the facilitator RPC; the model has no clock tool."""
     if isinstance(days, bool) or not isinstance(days, int) or not 1 <= days <= 30:
         raise ValueError("days must be an integer from 1 to 30")
+    try:
+        request_id = str(UUID(idempotency_key))
+    except (ValueError, TypeError, AttributeError):
+        raise ValueError("idempotency_key must be a UUID") from None
     import psycopg
 
     if admin_dsn_provider is not None:
@@ -57,7 +65,7 @@ def advance_scenario_clock(
     try:
         with psycopg.connect(str(admin_uri), autocommit=True) as connection:
             value = connection.execute(
-                "select public.inventory_advance_clock(%s)", (days,)
+                "select public.inventory_advance_clock(%s,%s)", (days, request_id)
             ).fetchone()[0]
     except Exception:
         raise RuntimeError("Clock advancement failed; database details were omitted") from None

@@ -11,5 +11,6 @@ Fill this ledger with the exact `version` returned by Supabase `apply_migration`
 | 20261130224027_stage3_checkpoint_runtime_access.sql | 20261130224027 |
 | 20261201101817_stage3_demo_state_lock_privilege.sql | 20261201101817 |
 | 20261207090000_correct_inventory_baseline.sql | Pending; prepared locally and not applied to Supabase |
+| 20261207160000_sales_clock.sql | Pending; prepared locally and not applied to Supabase |
 
 Project advisors (after checkpoint migration): security INFO `rls_enabled_no_policy` on 15 tables (11 inventory, 4 checkpoint); intentional deny-by-default, with no anon/authenticated or service_role checkpoint access. Performance INFO `unused_index` on 10 secondary indexes (fresh, unused demo workload; includes the 3 checkpoint thread indexes). Health: no lints.

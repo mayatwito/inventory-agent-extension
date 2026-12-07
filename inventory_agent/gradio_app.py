@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from decimal import Decimal
 from typing import Any, Mapping
+from uuid import UUID, uuid4
 
 import certifi
 
@@ -50,16 +51,28 @@ def _dashboard(runtime: Mapping[str, Any]) -> tuple[str, dict[str, Any]]:
         "orders": snapshot["orders"],
         "order_lines": snapshot["lines"],
         "inventory": inventory.get("products", []),
+        "unmet_demand": context.get("unmet_demand", []),
     }
 
 
-def _session(session: Any, scenario: str) -> dict[str, str]:
+def _session(session: Any, scenario: str) -> dict[str, Any]:
     if isinstance(session, dict) and session.get("scenario") in {
         "disruption", "anomaly", "consolidation", "budget", "injection"
     }:
         try:
             make_thread_config(session.get("thread_id", ""))
-            return {"scenario": session["scenario"], "thread_id": session["thread_id"]}
+            active = {"scenario": session["scenario"], "thread_id": session["thread_id"]}
+            pending = session.get("pending_clock")
+            if (isinstance(pending, dict) and isinstance(pending.get("days"), int)
+                    and not isinstance(pending.get("days"), bool) and 1 <= pending["days"] <= 30):
+                try:
+                    active["pending_clock"] = {
+                        "request_id": str(UUID(pending.get("request_id", ""))),
+                        "days": pending["days"],
+                    }
+                except (ValueError, TypeError, AttributeError):
+                    pass
+            return active
         except (ValueError, TypeError):
             pass
     return {"scenario": scenario, "thread_id": new_thread_id(scenario)}
@@ -142,23 +155,51 @@ def create_app(runtime: Mapping[str, Any] | None = None) -> Any:
                 summary, database_state = _dashboard(active_runtime)
                 return browser_session, [], summary, database_state, "Scenario reset failed; database details are omitted.", False
 
+        def prepare_clock_request(days: Any, confirmed: bool, browser_session: Any) -> tuple[Any, str]:
+            """Persist the request key in BrowserState before the database write begins."""
+            if not confirmed:
+                return browser_session, "Select the confirmation checkbox before advancing the clock."
+            if isinstance(days, bool) or not isinstance(days, (int, float)) or not float(days).is_integer():
+                return browser_session, "Clock advancement must be a whole number of days."
+            days = int(days)
+            if not 1 <= days <= 30:
+                return browser_session, "Clock advancement must be between 1 and 30 days."
+            active = _session(browser_session, scenario)
+            pending = active.get("pending_clock")
+            if pending and pending["days"] != days:
+                return active, "A previous clock request is unresolved; retry it with the same day count."
+            if not pending:
+                active["pending_clock"] = {"request_id": str(uuid4()), "days": days}
+            return active, "Clock request saved; advancing the simulated date…"
+
         def advance_clock(
             days: Any, confirmed: bool, browser_session: Any
         ) -> tuple[Any, str, Any, str, bool]:
             if not confirmed:
-                summary, database_state = _dashboard(active_runtime)
-                return browser_session, summary, database_state, "Select the confirmation checkbox before advancing the clock.", False
+                return browser_session, gr.skip(), gr.skip(), "Select the confirmation checkbox before advancing the clock.", False
             try:
                 if isinstance(days, bool) or not isinstance(days, (int, float)) or not float(days).is_integer():
                     raise ValueError("days must be a whole number")
+                days = int(days)
+                if not 1 <= days <= 30:
+                    raise ValueError("days must be between 1 and 30")
+                active = _session(browser_session, scenario)
+                pending = active.get("pending_clock")
+                if not pending:
+                    return active, gr.skip(), gr.skip(), "No persisted clock request key; click advance to prepare one.", False
+                if pending and pending["days"] != days:
+                    return active, *_dashboard(active_runtime), "A previous clock request is unresolved; retry it with the same day count.", False
                 new_date = advance_scenario_clock(
-                    int(days), service, admin_dsn_provider=_runtime_admin_secret
+                    days,
+                    service,
+                    idempotency_key=active["pending_clock"]["request_id"],
+                    admin_dsn_provider=_runtime_admin_secret,
                 )
                 summary, database_state = _dashboard(active_runtime)
-                return _session(browser_session, scenario), summary, database_state, f"Simulated date advanced to {new_date}.", False
+                active.pop("pending_clock", None)
+                return active, summary, database_state, f"Simulated date advanced to {new_date}.", False
             except Exception:
-                summary, database_state = _dashboard(active_runtime)
-                return browser_session, summary, database_state, "Clock advancement failed; database details are omitted.", False
+                return locals().get("active", browser_session), "Refresh database state after this error.", {}, "Clock advancement failed; retry with the same day count to replay the stable request safely.", False
 
         app.load(load_page, inputs=session_state, outputs=[session_state, chat, dashboard, orders])
         send.click(send_message, inputs=[prompt, session_state], outputs=[session_state, chat, dashboard, orders, control_status])
@@ -170,6 +211,10 @@ def create_app(runtime: Mapping[str, Any] | None = None) -> Any:
             outputs=[session_state, chat, dashboard, orders, control_status, reset_confirm],
         )
         advance_button.click(
+            prepare_clock_request,
+            inputs=[advance_days, advance_confirm, session_state],
+            outputs=[session_state, control_status],
+        ).then(
             advance_clock,
             inputs=[advance_days, advance_confirm, session_state],
             outputs=[session_state, dashboard, orders, control_status, advance_confirm],

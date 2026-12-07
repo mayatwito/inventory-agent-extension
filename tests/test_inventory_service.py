@@ -149,6 +149,25 @@ def service_for(context: dict[str, Any], tables: dict[str, list[dict[str, Any]]]
 
 
 class InventoryServiceUnitTests(unittest.TestCase):
+    def test_mar10_demand_window_includes_recorded_simulated_sales_and_stockout_zero(self) -> None:
+        context = make_context(scenario="disruption", on_hand={"PAP-A4": 0})
+        context["simulated_date"] = "2026-03-10"
+        prior_start = date(2025, 12, 10)
+        prior_days = [
+            {"sku": "PAP-A4", "sales_date": (prior_start + timedelta(days=i)).isoformat(), "units": 20, "annotation": None}
+            for i in range(81)
+        ]
+        march_units = (20, 22, 20, 20, 22, 24, 12, 20, 0)
+        march_rows = [
+            {"sku": "PAP-A4", "sales_date": (date(2026, 3, 1) + timedelta(days=i)).isoformat(), "units": units, "annotation": None}
+            for i, units in enumerate(march_units)
+        ]
+        context["recent_sales"] = prior_days + march_rows
+        estimate = service_for(context).estimate_demand("PAP-A4")
+        self.assertEqual(estimate["days_in_denominator"], 90)
+        self.assertEqual(estimate["units_included"], 1780)
+        self.assertEqual(estimate["daily_average"], "19.777778")
+
     def test_eoq_formula_reference(self) -> None:
         self.assertEqual(InventoryService._eoq_decimal(Decimal("1000"), Decimal("10"), Decimal("2")), Decimal("100"))
 
