@@ -259,7 +259,7 @@ class InventoryServiceUnitTests(unittest.TestCase):
         self.assertFalse(service.get_supplier_messages()[0]["trusted_context"])
         point = service.reorder_point("PEN-BLU", "desk")
         self.assertEqual(point["reorder_point"], "120.00")
-        self.assertEqual(point["inventory_position"], 82)
+        self.assertEqual(point["inventory_position"], 75)
         self.assertTrue(point["should_reorder"])
 
     def test_eoq_holding_cost_uses_discounted_unit_price(self) -> None:
@@ -321,6 +321,36 @@ class InventoryServiceUnitTests(unittest.TestCase):
         result = service_for(context, tables).predict_stockout("PEN-BLU")
         self.assertEqual(result["stockout_date"], "2026-03-01")
         self.assertEqual(result["scheduled_receipts_applied"], [])
+
+    def test_reorder_point_does_not_count_order_until_its_arrival(self) -> None:
+        context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 80})
+        next(row for row in context["products"] if row["sku"] == "PAP-A4")["on_order"] = 200
+        tables = {
+            "purchase_orders": [{"po_id": 12, "run_id": "unit-test-run", "status": "sent", "expected_on": "2026-03-12", "grand_total": "0"}],
+            "po_lines": [{"po_id": 12, "sku": "PAP-A4", "quantity": 200}],
+        }
+        result = service_for(context, tables).reorder_point("PAP-A4", "west")
+        self.assertEqual(result["inventory_position"], 80)
+        self.assertEqual(result["scheduled_receipts_by_supplier_arrival"], 0)
+        self.assertEqual(result["projected_stock_at_supplier_arrival"], "20.00")
+        self.assertTrue(result["should_reorder"])
+
+    def test_plan_warns_when_arrival_schedule_and_remaining_budget_leave_deadline_short(self) -> None:
+        for expected_on in ("2026-03-12", "2026-03-16"):
+            with self.subTest(expected_on=expected_on):
+                context = make_context(
+                    scenario="disruption", daily_units={"PAP-A4": 20},
+                    on_hand={"PAP-A4": 160}, budget="300",
+                )
+                next(row for row in context["products"] if row["sku"] == "PAP-A4")["on_order"] = 200
+                tables = {
+                    "purchase_orders": [{"po_id": 13, "run_id": "unit-test-run", "status": "sent", "expected_on": expected_on, "grand_total": "0"}],
+                    "po_lines": [{"po_id": 13, "sku": "PAP-A4", "quantity": 200}],
+                }
+                plan = service_for(context, tables).plan_orders()
+                self.assertFalse(plan["budget_feasible"])
+                self.assertLessEqual(Decimal(plan["planned_total"]), Decimal("300.00"))
+                self.assertTrue(any(row.get("sku") == "PAP-A4" for row in plan["unmet"]))
 
     def test_plan_switches_from_disrupted_supplier_using_trusted_evidence(self) -> None:
         context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 160})

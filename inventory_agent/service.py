@@ -332,7 +332,7 @@ class InventoryService:
         return (int(override["days"]), override) if override else (int(item.get("lead_days", 0)), None)
 
     def reorder_point(self, sku: str, supplier_id: str | None = None) -> dict[str, Any]:
-        """Compute daily demand × effective supplier lead time plus safety stock."""
+        """Check demand through supplier lead time, applying receipts only on arrival."""
         context = self._context()
         product = self._product(context, sku)
         options = [x for x in self._catalog(context) if x.get("sku") == sku]
@@ -346,6 +346,24 @@ class InventoryService:
         safety = Decimal(int(product.get("safety_stock", 0)))
         on_hand, on_order = int(product.get("on_hand", 0)), int(product.get("on_order", 0))
         point = daily * Decimal(lead) + safety
+        start = date.fromisoformat(str(context["simulated_date"]))
+        eta = start + timedelta(days=lead)
+        receipt_map: dict[date, int] = defaultdict(int)
+        for receipt in self._scheduled_receipts(context):
+            if receipt["sku"] == sku:
+                receipt_date = date.fromisoformat(receipt["expected_on"])
+                if start <= receipt_date <= eta:
+                    receipt_map[receipt_date] += int(receipt["quantity"])
+        projected = Decimal(on_hand)
+        eligible_receipts = 0
+        for offset in range(lead):
+            current = start + timedelta(days=offset)
+            incoming = receipt_map.get(current, 0)
+            eligible_receipts += incoming
+            projected += Decimal(incoming) - daily
+        eligible_receipts += receipt_map.get(eta, 0)
+        projected += Decimal(receipt_map.get(eta, 0))
+        available_by_eta = on_hand + eligible_receipts
         return {
             "sku": sku,
             "supplier_id": selected["supplier_id"],
@@ -356,8 +374,11 @@ class InventoryService:
             "reorder_point": format(point, ".2f"),
             "on_hand": on_hand,
             "on_order": on_order,
-            "inventory_position": on_hand + on_order,
-            "should_reorder": Decimal(on_hand + on_order) <= point,
+            "inventory_position": available_by_eta,
+            "inventory_position_basis": "on-hand units plus sent quantities expected by this supplier's arrival date",
+            "projected_stock_at_supplier_arrival": format(projected, ".2f"),
+            "scheduled_receipts_by_supplier_arrival": eligible_receipts,
+            "should_reorder": Decimal(available_by_eta) <= point or projected < safety,
         }
 
     def _read_rows(self, table: str, columns: str, run_id: str) -> list[dict[str, Any]]:
@@ -664,8 +685,6 @@ class InventoryService:
             if daily <= ZERO:
                 continue
             on_hand = Decimal(int(product.get("on_hand", 0)))
-            on_order = Decimal(int(product.get("on_order", 0)))
-            position = on_hand + on_order
             cap_left = int(product.get("cumulative_cap", 0)) - reservations.get(sku, 0)
             if cap_left <= 0:
                 continue
@@ -675,9 +694,27 @@ class InventoryService:
                 supplier_id = str(item["supplier_id"])
                 lead, evidence = self._effective_lead(context, item)
                 safety = Decimal(int(product.get("safety_stock", 0)))
-                required = _ceil_pack(daily * Decimal(horizon + lead) + safety - position,
+                eta = start + timedelta(days=lead)
+                target_days = horizon + lead
+                projected = on_hand
+                required_units = ZERO
+                for offset in range(target_days):
+                    current = start + timedelta(days=offset)
+                    # Only orders expected by the stated deadline can satisfy its requirement.
+                    if current <= deadline:
+                        projected += Decimal(sum(
+                            qty for due, qty in due_map.get(sku, [])
+                            if due == current and due <= deadline
+                        ))
+                    end_of_day = projected - daily
+                    if current >= eta:
+                        required_units = max(required_units, safety - end_of_day)
+                    projected = end_of_day
+                required = _ceil_pack(
+                    max(ZERO, required_units),
                     lcm(int(item.get("pack_size", 1)), int(product.get("pack_size", 1))),
-                                      max(int(item.get("moq", 1)), int(product.get("moq", 1))))
+                    max(int(item.get("moq", 1)), int(product.get("moq", 1))),
+                )
                 if required <= 0:
                     continue
                 required = min(required, cap_left - (cap_left % lcm(int(item.get("pack_size", 1)), int(product.get("pack_size", 1)))))
@@ -810,7 +847,7 @@ class InventoryService:
                 and not any(row["sku"] == sku for row in unmet)
             ],
             "inevitable_delivery_gaps": inevitable_gaps,
-            "method": "Urgency-first heuristic; supplier choices prioritize avoiding a predicted delivery gap, then compare delivered cost. Selected lines are consolidated by supplier and quantities may be reduced by complete packs to fit the remaining budget. This is not a global optimum.",
+            "method": "Urgency-first heuristic; existing sent orders count only on their expected arrival dates and only receipts due by the deadline contribute to deadline coverage. Supplier choices prioritize avoiding a predicted delivery gap, then compare delivered cost. Selected lines are consolidated by supplier and quantities may be reduced by complete packs to fit the remaining budget. This is not a global optimum.",
         }
 
     def create_purchase_order(self, supplier_id: str, lines: Sequence[Mapping[str, Any]], idempotency_key: str) -> Any:
