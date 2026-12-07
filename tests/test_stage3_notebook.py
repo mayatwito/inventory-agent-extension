@@ -459,6 +459,8 @@ class Stage3NotebookTests(unittest.TestCase):
         self.assertIn("SUPABASE_PROJECT_REF", markdown)
         self.assertIn("uaipjupgerdppzwhlgjo", code)
         self.assertIn("SUPABASE_EXPECTED_PROJECT_REF", code)
+        self.assertIn("EXTENSION_MESSAGE_SEED = 0", code)
+        self.assertIn("RUNTIME['supplier_message_seed'] = EXTENSION_MESSAGE_SEED", code)
         self.assertIn("files.upload()", code)
         self.assertIn("from inventory_agent.gradio_app import create_app", code)
         self.assertIn("share=False", code)
