@@ -15,7 +15,9 @@ Self-contained English demo for inventory purchasing decisions. The only intende
 
 `PEN-BLU` is sold and stocked by the box, so `sales_history.units` and order quantities count boxes. The February 14, 2026 row records 908 total boxes: 8 ordinary boxes plus a one-off 900-box event. It carries the stable marker `event_id=pen-2026-02-14-900-box`, which the anomaly context RPC explicitly includes for later identification.
 
-Fixture counts: 12 products, 4 suppliers, 18 supplier-product links with exactly 6 dual-sourced SKUs, 180 sales dates per SKU (2,160 sales rows total), and 5 scenario-specific supplier messages.
+Fixture counts: 12 active products plus the inactive legacy `PAPER-A4` row, 4 suppliers, 18 active supplier-product links with exactly 6 dual-sourced active SKUs (20 rows including the legacy offers), 180 sales dates per active SKU (2,160 rows), and 5 original scenario-specific supplier messages.
+
+The corrected local baseline migration adds active SKU `PAP-A4` with a 10-box case pack, retains the old `PAPER-A4` product row as inactive history, seeds 180 prior daily rows with a seven-day paper-demand cycle averaging 20 boxes/day, and sets West's ordering fee to USD 25. Pack-rounded EOQ and annual ordering/holding cost select West's 520-box basket ($2,912 merchandise + $25 fee = $2,937). This migration is pending and has not been applied to Supabase.
 
 ## Checkpoint dependency
 
@@ -39,7 +41,7 @@ Install the pinned dependencies with Python 3.12 using `python -m pip install -r
 
 The service's order-schedule and cumulative-reservation reads use PostgREST for `inventory.purchase_orders`, `inventory.po_lines`, and `inventory.suppliers` through `.schema("inventory")`. Supabase must expose the `inventory` schema in Data API settings for these read paths; table grants to `service_role` are already in the Stage 1 migration. The context RPC omits supplier minimum merchandise, so the service reads that value from the existing supplier table. If the schema is not exposed, these methods return an actionable error. Do not widen permissions or add a migration as part of Stage 2 without approval; a narrow read RPC is the alternative if exposing this schema is not desired.
 
-Demand averages use all 90 calendar days, including missing/zero dates, and annualize by 365. An exclusion is accepted only for a sales ID annotated on an in-window row for the requested SKU. Since the Stage 1 context contains a daily aggregate, excluding that row removes ordinary sales on the same date too; the denominator remains 90. Money uses `Decimal` and is displayed to two decimal places. Planning is an explainable urgency-first heuristic, not a global optimum.
+Demand averages use the 90 complete calendar days before the simulated date, including missing/zero dates, and annualize by 365. An exclusion is accepted only for a sales ID annotated on an in-window row for the requested SKU. Since the Stage 1 context contains a daily aggregate, excluding that row removes ordinary sales on the same date too; the denominator remains 90. Money uses `Decimal` and is displayed to two decimal places. Planning is an explainable urgency-first heuristic that checks lead-time fit and supplier cost, and uses pack-rounded EOQ with annual ordering and holding costs to size replenishment; it is not a global optimum.
 
 ### Tests
 

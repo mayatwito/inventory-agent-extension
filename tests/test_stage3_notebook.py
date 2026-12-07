@@ -271,7 +271,7 @@ class Stage3NotebookTests(unittest.TestCase):
             write_model = ScriptedToolModel([
                 AIMessage(content="", tool_calls=[{
                     "name": "create_purchase_order",
-                    "args": {"supplier_id": "north", "lines": [{"sku": "PAPER-A4", "quantity": 2}], "idempotency_key": "budget:north"},
+                    "args": {"supplier_id": "north", "lines": [{"sku": "PAP-A4", "quantity": 2}], "idempotency_key": "budget:north"},
                     "id": "call-blocked-write",
                     "type": "tool_call",
                 }]),
@@ -295,7 +295,7 @@ class Stage3NotebookTests(unittest.TestCase):
             key_model = ScriptedToolModel([
                 AIMessage(content="", tool_calls=[{
                     "name": "create_purchase_order",
-                    "args": {"supplier_id": "north", "lines": [{"sku": "PAPER-A4", "quantity": 2}], "idempotency_key": "invented-retry-key"},
+                    "args": {"supplier_id": "north", "lines": [{"sku": "PAP-A4", "quantity": 2}], "idempotency_key": "invented-retry-key"},
                     "id": "call-wrong-key",
                     "type": "tool_call",
                 }]),
@@ -316,13 +316,13 @@ class Stage3NotebookTests(unittest.TestCase):
             service4 = FakeService()
             service4.plan_result = {"orders": [{
                 "supplier_id": "west",
-                "lines": [{"sku": "PAPER-A4", "quantity": 229, "lead_days": 3}],
+                "lines": [{"sku": "PAP-A4", "quantity": 229, "lead_days": 3}],
                 "feasible": True,
             }]}
             wrong_supplier_model = ScriptedToolModel([
                 AIMessage(content="", tool_calls=[{
                     "name": "create_purchase_order",
-                    "args": {"supplier_id": "north", "lines": [{"sku": "PAPER-A4", "quantity": 360}], "idempotency_key": "disruption:north"},
+                    "args": {"supplier_id": "north", "lines": [{"sku": "PAP-A4", "quantity": 360}], "idempotency_key": "disruption:north"},
                     "id": "call-unplanned-north",
                     "type": "tool_call",
                 }]),
@@ -334,7 +334,7 @@ class Stage3NotebookTests(unittest.TestCase):
             )
             with contextlib.redirect_stdout(io.StringIO()) as plan_output:
                 namespace["run_agent_request"](
-                    disruption_graph, "Replenish PAPER-A4 before the deadline.", "stage3-test-thread-plan"
+                    disruption_graph, "Replenish PAP-A4 before the deadline.", "stage3-test-thread-plan"
                 )
             self.assertIn("[BLOCKED: deterministic plan]", plan_output.getvalue())
             self.assertEqual(service4.created, [])
@@ -344,7 +344,7 @@ class Stage3NotebookTests(unittest.TestCase):
             correct_supplier_model = ScriptedToolModel([
                 AIMessage(content="", tool_calls=[{
                     "name": "create_purchase_order",
-                    "args": {"supplier_id": "west", "lines": [{"sku": "PAPER-A4", "quantity": 229}], "idempotency_key": "disruption:west"},
+                    "args": {"supplier_id": "west", "lines": [{"sku": "PAP-A4", "quantity": 229}], "idempotency_key": "disruption:west"},
                     "id": "call-planned-west",
                     "type": "tool_call",
                 }]),
@@ -355,9 +355,9 @@ class Stage3NotebookTests(unittest.TestCase):
                 order_snapshot_provider=lambda: {"scenario": "disruption", "orders": [], "lines": []},
             )
             namespace["run_agent_request"](
-                correct_graph, "Replenish PAPER-A4 before the deadline.", "stage3-test-thread-west"
+                correct_graph, "Replenish PAP-A4 before the deadline.", "stage3-test-thread-west"
             )
-            self.assertEqual(service5.created, [("west", [{"sku": "PAPER-A4", "quantity": 229}], "disruption:west")])
+            self.assertEqual(service5.created, [("west", [{"sku": "PAP-A4", "quantity": 229}], "disruption:west")])
 
             # A fresh graph instance using the same saver and explicit thread ID resumes.
             followup_model = ScriptedToolModel([AIMessage(content="Resumed prior conversation.")])

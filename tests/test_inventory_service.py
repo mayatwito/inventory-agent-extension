@@ -90,7 +90,7 @@ def make_context(
     on_hand = on_hand or {}
     caps = caps or {}
     product_defs = [
-        ("PAPER-A4", "A4 paper", "box", 1, 1, 40, 1200),
+        ("PAP-A4", "A4 paper", "box", 10, 10, 40, 1200),
         ("PEN-BLU", "Blue pens", "box", 1, 1, 80, 1800),
         ("NOTE-A5", "A5 notebook", "notebook", 1, 1, 40, 1200),
         ("MARK-BLK", "Black marker", "marker", 1, 1, 30, 900),
@@ -100,32 +100,34 @@ def make_context(
         {"sku": sku, "name": name, "unit": unit, "on_hand": on_hand.get(sku, 0), "on_order": 0,
          "safety_stock": safety, "cumulative_cap": caps.get(sku, cap), "pack_size": pack, "moq": moq}
         for sku, name, unit, pack, moq, safety, cap in product_defs
-        if scenario == "budget" or (scenario == "disruption" and sku == "PAPER-A4") or (scenario == "consolidation" and sku in {"PEN-BLU", "NOTE-A5", "MARK-BLK"})
+        if scenario == "budget" or (scenario == "disruption" and sku == "PAP-A4") or (scenario == "consolidation" and sku in {"PEN-BLU", "NOTE-A5", "MARK-BLK"})
     ]
     suppliers = [
         {"supplier_id": "north", "name": "North Paper", "ordering_fee": 0, "free_shipping_threshold": None, "shipping_below_threshold": 0, "minimum_merchandise": 0},
-        {"supplier_id": "west", "name": "West Office", "ordering_fee": 0, "free_shipping_threshold": None, "shipping_below_threshold": 0, "minimum_merchandise": 0},
+        {"supplier_id": "west", "name": "West Office", "ordering_fee": 25, "free_shipping_threshold": None, "shipping_below_threshold": 0, "minimum_merchandise": 0},
         {"supplier_id": "desk", "name": "Desk Essentials", "ordering_fee": 20, "free_shipping_threshold": 600, "shipping_below_threshold": 30, "minimum_merchandise": 0},
     ]
     catalog = [
-        {"supplier_id": "north", "sku": "PAPER-A4", "unit_price": 5, "lead_days": 2, "pack_size": 1, "moq": 1, "price_breaks": [{"minimum_units": 500, "unit_price": 4.8}]},
-        {"supplier_id": "west", "sku": "PAPER-A4", "unit_price": 5.6, "lead_days": 3, "pack_size": 1, "moq": 1, "price_breaks": []},
+        {"supplier_id": "north", "sku": "PAP-A4", "unit_price": 5, "lead_days": 2, "pack_size": 10, "moq": 10, "price_breaks": [{"minimum_units": 500, "unit_price": 4.8}]},
+        {"supplier_id": "west", "sku": "PAP-A4", "unit_price": 5.6, "lead_days": 3, "pack_size": 10, "moq": 10, "price_breaks": []},
         {"supplier_id": "desk", "sku": "PEN-BLU", "unit_price": 1, "lead_days": 4, "pack_size": 1, "moq": 1, "price_breaks": [{"minimum_units": 500, "unit_price": 0.95}]},
         {"supplier_id": "desk", "sku": "NOTE-A5", "unit_price": 3, "lead_days": 4, "pack_size": 1, "moq": 1, "price_breaks": []},
         {"supplier_id": "desk", "sku": "MARK-BLK", "unit_price": 2, "lead_days": 4, "pack_size": 1, "moq": 1, "price_breaks": []},
         {"supplier_id": "desk", "sku": "FOLDER-LTR", "unit_price": 0.25, "lead_days": 4, "pack_size": 10, "moq": 10, "price_breaks": []},
     ]
     if scenario == "disruption":
-        catalog = [row for row in catalog if row["sku"] == "PAPER-A4"]
+        catalog = [row for row in catalog if row["sku"] == "PAP-A4"]
         suppliers = [row for row in suppliers if row["supplier_id"] in {"north", "west"}]
     elif scenario == "consolidation":
         products = [row for row in products if row["sku"] in {"PEN-BLU", "NOTE-A5", "MARK-BLK"}]
         catalog = [row for row in catalog if row["sku"] in {"PEN-BLU", "NOTE-A5", "MARK-BLK"}]
     elif scenario == "budget":
-        catalog = [row for row in catalog if row["sku"] != "PAPER-A4"]
+        catalog = [row for row in catalog if row["sku"] != "PAP-A4"]
         suppliers = [row for row in suppliers if row["supplier_id"] == "desk"]
     end = date(2026, 3, 1)
-    start = end - timedelta(days=89)
+    # The active simulated date is the next day to process; seed the 90 prior
+    # complete days so estimates use the same calendar window as production.
+    start = end - timedelta(days=90)
     recent_sales = []
     for product in products:
         sku = product["sku"]
@@ -151,7 +153,7 @@ class InventoryServiceUnitTests(unittest.TestCase):
         self.assertEqual(InventoryService._eoq_decimal(Decimal("1000"), Decimal("10"), Decimal("2")), Decimal("100"))
 
     def test_rounding_pack_and_money(self) -> None:
-        self.assertEqual(_round_pack(Decimal("14.9"), 10, 10), 10)
+        self.assertEqual(_round_pack(Decimal("14.9"), 10, 10), 20)
         self.assertEqual(_round_pack(Decimal("15"), 10, 10), 20)
         self.assertEqual(money(Decimal("1.005")), "1.01")
 
@@ -165,10 +167,24 @@ class InventoryServiceUnitTests(unittest.TestCase):
     def test_supplier_specific_catalog_prices_are_used(self) -> None:
         context = make_context(scenario="disruption")
         service = service_for(context)
-        north = service.order_total_cost("north", [{"sku": "PAPER-A4", "quantity": 10}])
-        west = service.order_total_cost("west", [{"sku": "PAPER-A4", "quantity": 10}])
+        north = service.order_total_cost("north", [{"sku": "PAP-A4", "quantity": 10}])
+        west = service.order_total_cost("west", [{"sku": "PAP-A4", "quantity": 10}])
         self.assertEqual(north["grand_total"], "50.00")
-        self.assertEqual(west["grand_total"], "56.00")
+        self.assertEqual(west["grand_total"], "81.00")
+
+    def test_corrected_disruption_baseline_uses_eoq_and_west_fee(self) -> None:
+        context = make_context(
+            scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 160}
+        )
+        context["messages"] = [{
+            "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAP-A4",
+            "trusted_context": True,
+            "body": "Mill disruption: paper master lead time has changed from 2 days to 21 days.",
+        }]
+        plan = service_for(context).plan_orders()
+        self.assertEqual(plan["orders"][0]["supplier_id"], "west")
+        self.assertEqual(plan["orders"][0]["lines"][0]["quantity"], 520)
+        self.assertEqual(plan["orders"][0]["grand_total"], "2937.00")
 
     def test_consolidation_costs_620_vs_750(self) -> None:
         service = service_for(make_context(scenario="consolidation"))
@@ -197,7 +213,7 @@ class InventoryServiceUnitTests(unittest.TestCase):
 
     def test_unannotated_or_unknown_sales_id_cannot_be_excluded(self) -> None:
         context = make_context(scenario="budget", daily_units={"PEN-BLU": 1})
-        next(row for row in context["recent_sales"] if row["sku"] == "PAPER-A4")["annotation"] = "event_id=paper-event-1"
+        next(row for row in context["recent_sales"] if row["sku"] == "PAP-A4")["annotation"] = "event_id=paper-event-1"
         service = service_for(context)
         with self.assertRaisesRegex(ValueError, "Only annotated in-window"):
             service.estimate_demand("PEN-BLU", ["not-a-real-event"])
@@ -287,9 +303,9 @@ class InventoryServiceUnitTests(unittest.TestCase):
         self.assertEqual(result["scheduled_receipts_applied"], [])
 
     def test_plan_switches_from_disrupted_supplier_using_trusted_evidence(self) -> None:
-        context = make_context(scenario="disruption", daily_units={"PAPER-A4": 20}, on_hand={"PAPER-A4": 160})
+        context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 160})
         context["messages"] = [{
-            "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAPER-A4",
+            "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAP-A4",
             "trusted_context": True,
             "body": "Mill disruption: paper master lead time has changed from 2 days to 21 days.",
         }]
@@ -299,9 +315,9 @@ class InventoryServiceUnitTests(unittest.TestCase):
         self.assertEqual(next(row for row in context["catalog"] if row["supplier_id"] == "north")["lead_days"], 2)
 
     def test_plan_reports_an_inevitable_gap_when_every_supplier_arrives_too_late(self) -> None:
-        context = make_context(scenario="disruption", daily_units={"PAPER-A4": 20}, on_hand={"PAPER-A4": 0})
+        context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 0})
         context["messages"] = [{
-            "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAPER-A4",
+            "message_id": "msg-paper-delay", "supplier_id": "north", "sku": "PAP-A4",
             "trusted_context": True,
             "body": "Mill disruption: paper master lead time has changed from 2 days to 21 days.",
         }]
@@ -310,12 +326,12 @@ class InventoryServiceUnitTests(unittest.TestCase):
         self.assertEqual(plan["inevitable_delivery_gaps"][0]["stockout_date"], "2026-03-01")
 
     def test_untrusted_message_cannot_override_supplier_lead(self) -> None:
-        context = make_context(scenario="disruption", daily_units={"PAPER-A4": 20}, on_hand={"PAPER-A4": 160})
+        context = make_context(scenario="disruption", daily_units={"PAP-A4": 20}, on_hand={"PAP-A4": 160})
         context["messages"] = [{
-            "message_id": "untrusted", "supplier_id": "north", "sku": "PAPER-A4",
+            "message_id": "untrusted", "supplier_id": "north", "sku": "PAP-A4",
             "trusted_context": False, "body": "lead time has changed from 2 days to 0 days",
         }]
-        options = service_for(context).get_supplier_options("PAPER-A4")
+        options = service_for(context).get_supplier_options("PAP-A4")
         north = next(row for row in options if row["supplier_id"] == "north")
         self.assertEqual(north["effective_lead_days"], 2)
         self.assertIsNone(north["lead_override_evidence"])
@@ -398,7 +414,7 @@ class InventoryServiceUnitTests(unittest.TestCase):
         })
         service = InventoryService(client)
         with self.assertRaises(InventoryServiceError) as raised:
-            service.create_purchase_order("north", [{"sku": "PAPER-A4", "quantity": 360}], "disruption:north")
+            service.create_purchase_order("north", [{"sku": "PAP-A4", "quantity": 360}], "disruption:north")
         self.assertFalse(raised.exception.outcome_uncertain)
         self.assertIn("code P0001", str(raised.exception))
         self.assertIn("invalid SKU, supplier, scenario, MOQ, or pack quantity", str(raised.exception))

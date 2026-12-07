@@ -169,9 +169,9 @@ begin
   v_name := 'cumulative SKU cap'; v_outcome := 'FAIL'; v_details := 'second draft was accepted';
   begin
     perform public.inventory_reset_demo('budget');
-    perform public.inventory_create_draft('north','[{"sku":"PAPER-A4","quantity":700}]','verify-cap-a');
+    perform public.inventory_create_draft('north','[{"sku":"PAP-A4","quantity":700}]','verify-cap-a');
     begin
-      perform public.inventory_create_draft('north','[{"sku":"PAPER-A4","quantity":501}]','verify-cap-b');
+      perform public.inventory_create_draft('north','[{"sku":"PAP-A4","quantity":510}]','verify-cap-b');
       v_outcome := 'FAIL'; v_details := 'second draft was accepted';
     exception when others then
       get stacked diagnostics v_error = message_text;
@@ -307,7 +307,7 @@ begin
   v_name := 'paper tier price ($2,400)'; v_outcome := 'FAIL'; v_details := 'not completed';
   begin
     perform public.inventory_reset_demo('disruption');
-    v_json := public.inventory_create_draft('north','[{"sku":"PAPER-A4","quantity":500}]','verify-paper-break');
+    v_json := public.inventory_create_draft('north','[{"sku":"PAP-A4","quantity":500}]','verify-paper-break');
     v_total := (v_json->>'grand_total')::numeric;
     v_outcome := case when v_total=2400 then 'PASS' else 'FAIL' end;
     v_details := 'observed total $'||v_total||'; expected $2,400';

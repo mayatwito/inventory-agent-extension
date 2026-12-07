@@ -75,10 +75,7 @@ def _ceil_pack(quantity: Decimal | int, pack_size: int, moq: int) -> int:
 def _round_pack(quantity: Decimal, pack_size: int, moq: int) -> int:
     if quantity <= 0:
         return 0
-    packs = (quantity / Decimal(pack_size)).quantize(ONE, rounding=ROUND_HALF_UP)
-    raw = int(packs) * pack_size
-    feasible_min = ((moq + pack_size - 1) // pack_size) * pack_size
-    return max(feasible_min, raw)
+    return _ceil_pack(quantity, pack_size, moq)
 
 
 class InventoryService:
@@ -190,7 +187,9 @@ class InventoryService:
         """Return 90 calendar dates, filling missing sales dates with zero units."""
         context = self._context()
         self._product(context, sku)
-        end = date.fromisoformat(str(context["simulated_date"]))
+        # The simulated date is the next day to process. Demand history therefore
+        # covers the 90 complete calendar days ending on the previous day.
+        end = date.fromisoformat(str(context["simulated_date"])) - timedelta(days=1)
         start = end - timedelta(days=DAY_COUNT - 1)
         indexed: dict[date, dict[str, Any]] = {}
         for row in context.get("recent_sales") or []:
@@ -612,10 +611,19 @@ class InventoryService:
                 trial = [dict(x) for x in chosen]
                 trial[index]["quantity"] = quantity
                 cost = self.order_total_cost(supplier_id, trial)
-                alternatives.append((as_decimal(cost["grand_total"]), quantity, cost["feasible"]))
-            feasible = [row for row in alternatives if row[2]]
+                detail = next(row for row in cost["lines"] if row["sku"] == line["sku"])
+                unit_price = as_decimal(detail["unit_price"])
+                annual_demand = self._daily_demand(line["sku"]) * Decimal(365)
+                annual_purchase = annual_demand * unit_price
+                annual_ordering = annual_demand / Decimal(quantity) * (
+                    as_decimal(cost["ordering_fee"]) + as_decimal(cost["shipping"])
+                )
+                annual_holding = Decimal(quantity) * unit_price * self.holding_rate / Decimal(2)
+                economic_cost = annual_purchase + annual_ordering + annual_holding
+                alternatives.append((economic_cost, as_decimal(cost["grand_total"]), quantity, cost["feasible"]))
+            feasible = [row for row in alternatives if row[3]]
             if feasible:
-                _, selected, _ = min(feasible, key=lambda row: (row[0], row[1]))
+                _, _, selected, _ = min(feasible, key=lambda row: (row[0], row[1], row[2]))
                 chosen[index]["quantity"] = selected
         return chosen
 
