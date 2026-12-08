@@ -4,4 +4,5 @@
 - The checkpoint library's upstream README recommends strict msgpack deserialization. Set `LANGGRAPH_STRICT_MSGPACK=true` in the backend runtime; do not serialize secrets or accept untrusted checkpoint writes.
 - The inventory RPC functions are `SECURITY INVOKER`, have a fixed search path, accept constrained data only, compute prices in SQL, and are executable by `service_role` only. Facilitator reset/clock functions are excluded from `service_role` grants.
 - Demo tables and checkpoint tables have RLS enabled, no permissive policies, and no `anon`/`authenticated` grants. Checkpoint tables are also not granted to `service_role`.
+- `INVENTORY_CHECKPOINT_DEBUG_ADMIN_FALLBACK=1` is temporary debug-only behavior. It routes checkpoint storage through the project admin URI, bypassing checkpoint RLS, and must remain unset for the final submission. The URI is loaded at runtime and is never committed or printed.
 - Project-level Supabase security, performance, and health advisors must be checked after migrations against the explicitly selected project. Their status is recorded in `migrations/versions.md` after deployment.

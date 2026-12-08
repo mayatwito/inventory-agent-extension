@@ -1,6 +1,6 @@
 # Supabase migration versions
 
-For the extension assignment, use only the separately approved blank `inventory-agent-extension` project. Apply every migration below in ascending filename/version order. The six baseline entries recreate the original schema and seed fixtures; the four pending entries extend that isolated database. Do not apply the pending entries to the original `inventory-agent` project.
+For the extension assignment, use only the separately approved `inventory-agent-extension` project. The six baseline entries recreate the original schema and seed fixtures; the four core extension entries add the new features. A narrowly scoped follow-up grant migration was applied after the permission failure during decision logging. Do not apply extension migrations to the original `inventory-agent` project.
 
 Supabase returned server-generated history versions for the extension project. Keep the local migration filenames unchanged; the mapping below records the exact returned versions.
 
@@ -20,10 +20,11 @@ The six baseline migrations below were previously applied to the original projec
 | 20261207160000_sales_clock.sql | Not applied to original project |
 | 20261207170000_seeded_supplier_messages.sql | Not applied to original project |
 | 20261207180000_cancel_delayed_purchase_order.sql | Not applied to original project |
+| 20261207201454_grant_decision_return_column.sql | Not applied to original project |
 
 ## Isolated `inventory-agent-extension` project (`uaipjupgerdppzwhlgjo`)
 
-All ten migrations were applied in filename order on 2026-12-07.
+The ten core migrations were applied in filename order on 2026-12-07. The follow-up decision-return grant was applied afterward on 2026-12-08 and recorded by Supabase with server history version `20261207202007`.
 
 | Local migration | Extension project version |
 |---|---|
@@ -37,5 +38,6 @@ All ten migrations were applied in filename order on 2026-12-07.
 | 20261207160000_sales_clock.sql | 20261207183040 |
 | 20261207170000_seeded_supplier_messages.sql | 20261207183205 |
 | 20261207180000_cancel_delayed_purchase_order.sql | 20261207183253 |
+| 20261207201454_grant_decision_return_column.sql | 20261207202007 |
 
 Project advisors (after checkpoint migration): security INFO `rls_enabled_no_policy` on 15 tables (11 inventory, 4 checkpoint); intentional deny-by-default, with no anon/authenticated or service_role checkpoint access. Performance INFO `unused_index` on 10 secondary indexes (fresh, unused demo workload; includes the 3 checkpoint thread indexes). Health: no lints.

@@ -36,6 +36,38 @@ def validate_checkpoint_uri(db_uri: str, expected_project_ref: str = EXPECTED_SU
         raise ValueError("SUPABASE_DB_URI must route to the configured Supabase project")
 
 
+def validate_debug_admin_checkpoint_uri(
+    db_uri: str, expected_project_ref: str
+) -> None:
+    """Accept only a TLS-protected postgres URI bound to the expected Supabase project."""
+    try:
+        from psycopg.conninfo import conninfo_to_dict
+
+        options = conninfo_to_dict(db_uri)
+    except Exception:
+        raise ValueError("SUPABASE_ADMIN_DATABASE_URL is not a valid PostgreSQL connection URI") from None
+
+    if not re.fullmatch(r"[a-z0-9]{20}", expected_project_ref):
+        raise ValueError("SUPABASE_PROJECT_REF must be a valid Supabase project reference")
+    host = str(options.get("host", "")).lower()
+    port = str(options.get("port", ""))
+    username = str(options.get("user", ""))
+    database = str(options.get("dbname", ""))
+    sslmode = str(options.get("sslmode", "")).lower()
+    direct_target = host == f"db.{expected_project_ref}.supabase.co" and username == "postgres"
+    session_pooler_target = (
+        host.endswith(".pooler.supabase.com")
+        and username == f"postgres.{expected_project_ref}"
+        and port == "5432"
+    )
+    if not (direct_target or session_pooler_target):
+        raise ValueError("SUPABASE_ADMIN_DATABASE_URL does not identify the pinned project admin endpoint")
+    if port != "5432" or database != "postgres":
+        raise ValueError("SUPABASE_ADMIN_DATABASE_URL must use database postgres on port 5432")
+    if sslmode not in {"require", "verify-ca", "verify-full"}:
+        raise ValueError("SUPABASE_ADMIN_DATABASE_URL must require SSL")
+
+
 def _validate_checkpoint_role_and_migrations(connection: Any, saver_type: Any) -> None:
     expected_version = len(saver_type.MIGRATIONS) - 1
     if expected_version != 9:
@@ -165,4 +197,91 @@ def open_checkpoint_store(
         pool.close()
         raise RuntimeError(
             "Could not verify checkpoint database access; connection details were omitted"
+        ) from None
+
+
+def _validate_debug_admin_checkpoint_state(connection: Any, saver_type: Any) -> None:
+    """Read-only checks for the pre-existing checkpoint schema before debug use."""
+    expected_version = len(saver_type.MIGRATIONS) - 1
+    if expected_version != 9:
+        raise RuntimeError("Pinned PostgresSaver migration sequence differs from the reviewed Stage 1 schema")
+
+    identity = connection.execute(
+        """select current_database(), current_user,
+                  coalesce((select rolsuper or rolbypassrls from pg_roles where rolname=current_user), false)"""
+    ).fetchone()
+    if not identity or identity != ("postgres", "postgres", True):
+        raise RuntimeError("Debug checkpoint fallback did not connect as the verified project admin")
+
+    current_schema = connection.execute("select current_schema()").fetchone()[0]
+    if current_schema != EXPECTED_CHECKPOINT_SCHEMA:
+        raise RuntimeError("Checkpoint connection search_path is not inventory_checkpoints first")
+
+    rls_rows = connection.execute(
+        """select c.relname, c.relrowsecurity
+           from pg_class c join pg_namespace n on n.oid=c.relnamespace
+           where n.nspname=%s and c.relkind='r'
+             and c.relname = any(%s)""",
+        (EXPECTED_CHECKPOINT_SCHEMA, [
+            "checkpoint_migrations", "checkpoints", "checkpoint_blobs", "checkpoint_writes"
+        ]),
+    ).fetchall()
+    rls = {name: enabled for name, enabled in rls_rows}
+    expected_tables = {"checkpoint_migrations", "checkpoints", "checkpoint_blobs", "checkpoint_writes"}
+    if set(rls) != expected_tables or not all(rls.values()):
+        raise RuntimeError("Checkpoint tables are missing or RLS is not enabled on all four tables")
+
+    applied = [row[0] for row in connection.execute(
+        "select v from checkpoint_migrations order by v"
+    ).fetchall()]
+    if applied != list(range(expected_version + 1)):
+        raise RuntimeError(
+            "Checkpoint migration version does not match pinned PostgresSaver 3.2.1; "
+            "runtime migration upgrades are disabled"
+        )
+
+
+def open_debug_admin_checkpoint_store(
+    db_uri: str,
+    *,
+    expected_project_ref: str,
+    pool_factory: Callable[..., Any] | None = None,
+    saver_type: Any | None = None,
+) -> tuple[Any, Any]:
+    """Temporary debug-only PostgresSaver path using the verified project admin URI."""
+    validate_debug_admin_checkpoint_uri(db_uri, expected_project_ref)
+    if pool_factory is None:
+        from psycopg_pool import ConnectionPool
+
+        pool_factory = ConnectionPool
+    if saver_type is None:
+        from langgraph.checkpoint.postgres import PostgresSaver
+
+        saver_type = PostgresSaver
+
+    pool = pool_factory(
+        conninfo=db_uri,
+        kwargs={
+            "autocommit": True,
+            "prepare_threshold": 0,
+            "options": f"-c search_path={CHECKPOINT_SEARCH_PATH}",
+        },
+        min_size=1,
+        max_size=4,
+        timeout=15,
+        open=False,
+    )
+    try:
+        pool.open(wait=True, timeout=15)
+        with pool.connection(timeout=15) as connection:
+            _validate_debug_admin_checkpoint_state(connection, saver_type)
+        # The schema and migration rows are pre-applied; never call saver.setup().
+        return pool, saver_type(pool)
+    except (ValueError, RuntimeError):
+        pool.close()
+        raise
+    except Exception:
+        pool.close()
+        raise RuntimeError(
+            "Could not verify debug checkpoint database access; connection details were omitted"
         ) from None

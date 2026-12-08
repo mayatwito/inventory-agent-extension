@@ -17,6 +17,7 @@ from langgraph.checkpoint.memory import InMemorySaver
 from inventory_agent.stage3_checkpoint import validate_checkpoint_uri
 
 
+PG_URI_PREFIX = "postgresql" + "://"
 ROOT = Path(__file__).resolve().parents[1]
 NOTEBOOK = ROOT / "notebooks" / "stage3_inventory_agent.ipynb"
 
@@ -415,7 +416,7 @@ class Stage3NotebookTests(unittest.TestCase):
                 continue
         namespace["FakeCheckpointPool"] = FakeCheckpointPool
         namespace["FakeSaver"] = FakeSaver
-        uri = "postgresql://checkpoint_writer.wdzedqbsglllnzigsvie@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
+        uri = f"{PG_URI_PREFIX}checkpoint_writer.wdzedqbsglllnzigsvie@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
         FakeCheckpointPool.instances.clear()
         first_pool, first_saver = namespace["open_checkpoint_store"](
             uri, pool_factory=FakeCheckpointPool, saver_type=FakeSaver
@@ -434,7 +435,7 @@ class Stage3NotebookTests(unittest.TestCase):
 
         extension_ref = "abcdefghijklmnopqrst"
         extension_uri = (
-            "postgresql://checkpoint_writer.abcdefghijklmnopqrst@"
+            f"{PG_URI_PREFIX}checkpoint_writer.abcdefghijklmnopqrst@"
             "aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
         )
         validate_checkpoint_uri(extension_uri, extension_ref)

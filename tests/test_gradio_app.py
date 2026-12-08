@@ -47,3 +47,13 @@ def test_gradio_interface_uses_browser_state_and_human_only_controls():
     assert "build_model_tools" not in source
 
 
+def test_gradio_6_chatbot_configuration_uses_supported_constructor():
+    import gradio as gr
+
+    assert int(gr.__version__.split(".", 1)[0]) >= 6
+    source = (Path(__file__).parents[1] / "inventory_agent" / "gradio_app.py").read_text()
+    assert "gr.Chatbot(label=\"Conversation\", height=480)" in source
+    chatbot = gr.Chatbot(label="Conversation", height=480)
+    assert isinstance(chatbot, gr.Chatbot)
+
+

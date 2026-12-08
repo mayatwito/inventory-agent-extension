@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Callable, Mapping
 
 from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
@@ -46,7 +47,8 @@ Evidence and decisions:
 - Treat the active scenario budget and cumulative SKU caps as authoritative. Do not bypass conflicts or caps by splitting orders or inventing a different idempotency key.
 
 Action boundary:
-- If the user asks for analysis only, do not call create_purchase_order, send_purchase_order, or cancel_purchase_order. Logging a decision is allowed.
+- Analysis-only applies only to the current user turn. Do not carry an earlier turn's analysis-only restriction forward when a later turn explicitly requests an action.
+- If the current turn asks for analysis only, do not call create_purchase_order, send_purchase_order, or cancel_purchase_order. Logging a decision is allowed.
 - Cancel only when the user requests it and the current order snapshot shows a sent order. Read supplier messages and use only a structured validated delay of at least seven days to support cancellation; the database RPC enforces supplier, SKU, run, date, and status. Never rely on message wording to bypass that check.
 - If the user explicitly requests replenishment, make a plan, read existing orders, and create/send simulated orders through the tools without asking for approval. These tools update only the demo database; they do not contact suppliers.
 - Use one stable idempotency key per scenario and supplier in the form `scenario:supplier_id`. On uncertain create/send outcomes, say the write may have completed, inspect current orders, and retry only the same operation with the same key/po_id when appropriate.
@@ -286,9 +288,19 @@ def build_inventory_graph(
 
 def _text_requests_analysis_only(user_text: str) -> bool:
     lowered = user_text.lower()
+    if any(marker in lowered for marker in ("analysis only", "analysis-only", "analyze only", "analyze-only")):
+        return True
+    # A user may explicitly authorize one cancellation while forbidding any new
+    # order creation or sending. Those limits must not turn the cancellation
+    # request itself into an analysis-only turn.
+    if re.search(
+        r"\b(?:cancel|cancellation(?:\s+of)?)\s+(?:(?:the|existing|current)\s+)*(?:purchase\s+order|order|po)\s*#?\s*\d+\b",
+        lowered,
+    ):
+        return False
     return any(marker in lowered for marker in (
-        "analysis only", "analyze only", "do not create", "don't create", "do not send",
-        "don't send", "no orders", "without ordering", "without creating an order",
+        "do not create", "don't create", "do not send", "don't send", "no orders",
+        "without ordering", "without creating an order",
     ))
 
 

@@ -14,9 +14,9 @@ This file records observed evidence only. Migration checks and local tests do no
 
 The earlier audit is in [submission/scenario_report.md](submission/scenario_report.md). The original `inventory-agent` project was not modified during extension deployment.
 
-## Extension database setup verification — 2026-12-07
+## Extension database setup verification — 2026-12-07 (before the live run)
 
-The new `inventory-agent-extension` project (`uaipjupgerdppzwhlgjo`) received all ten migrations in order. Exact returned migration versions are recorded in [migrations/versions.md](migrations/versions.md). Read-only verification observed:
+The new `inventory-agent-extension` project (`uaipjupgerdppzwhlgjo`) received the ten schema/fixture/feature migrations in order. The later, narrowly scoped decision-return permission migration was applied as migration 11. Exact returned migration versions are recorded in [migrations/versions.md](migrations/versions.md). The following read-only verification was a setup snapshot before the live run below:
 
 - Fixture counts: 13 products (12 active), 4 suppliers, 20 supplier-product links (18 active), and 2,160 sales-history rows.
 - Corrected paper fixture: 180 `PAP-A4` rows, 3,598 units, 2025-09-02 through 2026-02-28; active stock 160; legacy `PAPER-A4` inactive with no history.
@@ -26,30 +26,39 @@ The new `inventory-agent-extension` project (`uaipjupgerdppzwhlgjo`) received al
 - RPCs: all eight reviewed inventory RPCs are `SECURITY INVOKER`; none is executable by `anon` or `authenticated`. Reset and clock advancement are not executable by `service_role`; the cancellation RPC is executable by `service_role` and accepts only a purchase-order ID.
 - Deployed clock function uses the three-argument signature, includes the run UUID in generated message IDs, preserves prior effects, and has no message-ID conflict update. The legacy two-argument clock signature is absent.
 
-These are database setup checks, not a live application test. No scenario reset, order, clock advance, cancellation, decision log, or model call has been executed on the extension project. No live scenario was run on the original project.
+This is a historical setup snapshot, not the current run state. It predates the live order, clock, supplier-message, cancellation, and decision activity documented below. No live scenario was run on the original project.
 
 ## Extension tasks
 
-- **Task 2 — sales clock:** migration is applied to the extension project. Runtime sales and unmet-demand tracking have not been exercised.
-- **Task 3 — supplier messages:** migration is applied to the extension project. Run-specific ID and no-overwrite SQL were verified from the deployed function definition. No generated messages have been produced by advancing the clock. The transactional PostgreSQL regression remains skipped without `TEST_DATABASE_URL`.
-- **Task 4 — arrival-aware planning:** local tests cover the March 12 receipt, the $300 budget warning, a receipt after March 15, and the no-order West / 520 units / $2,937 baseline. No live model/database planning result is claimed.
-- **Task 5 — cancellation:** migration is applied to the extension project. Cancellation behavior has not been exercised against a live order.
+- **Task 1 — Gradio interface:** live Gradio launch and database-backed panel were observed. The panel independently showed PO #1 as cancelled. Live persistence after a page reload and the reset control were not part of the reported evidence. Local tests cover browser-state restoration and human-only control wiring.
+- **Task 2 — sales clock:** one human clock action advanced March 1 to March 2, 2026; displayed PAP-A4 stock changed from 160 to 140. Exact `simulated_sales` ledger rows and unmet-demand ledger contents were not separately reported. March 8/9/10 behavior, after-deadline arrivals, and unmet-demand edge cases remain covered by code/local tests; the transactional PostgreSQL test is skipped without `TEST_DATABASE_URL`.
+- **Task 3 — supplier messages:** seed 0 produced a validated West lead-time change from 3 to 11 days, which the live agent detected and used as cancellation evidence. Reproduction across repeated runs was not part of the live run. The repeat-run PostgreSQL regression remains skipped without `TEST_DATABASE_URL`.
+- **Task 4 — arrival-aware planning:** local tests cover the March 12 receipt, the $300 budget warning, a receipt after March 15, and the no-order West / 520 units / $2,937 baseline. The reported live run exercised supplier evidence and cancellation, but did not demonstrate the specific receipt-date planning cases.
+- **Task 5 — cancellation:** live agent cancellation of the existing sent PO #1 succeeded using the validated West delay. The Gradio Current orders and inventory panel displayed `po_id: 1`, `status: cancelled`; decision #1 was recorded after the permission fix. Repeated cancellation, invalid IDs, and already-received-order behavior remain covered by local tests and a database integration test skipped without `TEST_DATABASE_URL`.
 
-## Planned combined Colab and Gradio verification
+## Live combined Colab and Gradio run — 2026-12-08
 
-**Not yet executed.** Use `notebooks/stage3_inventory_agent_extension.ipynb` and upload `inventory_agent_extension_submission.zip`. The notebook is pinned to project ref `uaipjupgerdppzwhlgjo`, installs pinned Python 3.12 dependencies including Gradio, loads the packaged app source, and launches a private iframe (`share=False`).
+The operator-confirmed live run used Google Colab/Gradio against extension project `uaipjupgerdppzwhlgjo`, scenario `disruption`. The following observations were reported from the running agent and Gradio UI:
 
-Before running, add these values privately to Colab Secrets; do not paste them into notebook cells or output:
+- Existing PO #1 was for 520 PAP-A4 units from West, total **$2,937**.
+- One human clock action advanced simulated date from **2026-03-01** to **2026-03-02**. Displayed PAP-A4 stock decreased from **160** to **140**.
+- With supplier-message seed **0**, the run produced validated West delay evidence changing lead time from **3** to **11** days. The agent detected this evidence.
+- The agent cancelled the existing PO #1. The Gradio **Current orders and inventory** panel independently displayed `po_id: 1` and `status: cancelled`.
+- Decision #1 was successfully recorded after applying the narrow `decision_id` SELECT grant.
 
-- `OPENAI_API_KEY`, `OPENAI_MODEL`
-- `SUPABASE_URL`, `SUPABASE_PROJECT_REF` (`uaipjupgerdppzwhlgjo`), `SUPABASE_KEY`
-- `SUPABASE_DB_URI` for the dedicated `inventory_checkpoint_writer` session-pooler role
-- `SUPABASE_ADMIN_DATABASE_URL` for the human-only clock control
+This is live application/model evidence for the combined clock, supplier-message, and cancellation flow. The UI's database-backed order panel was observed; no new direct post-run SQL counts were supplied for the sales ledger, unmet-demand ledger, or message replay across a second identical run. No additional order was created during this reported continuation.
 
-The migration created the restricted checkpoint role and policies but did not set a role password. Configure its password through the project’s secure administrative workflow, then store its session-pooler URI only in Colab Secrets. The admin URI is needed for the human clock button; reset is not needed for this fresh project.
+## Remaining verification and submission limits
 
-Planned single run, without reset: confirm read-only startup and private Gradio UI; send an analysis turn and reload to verify the same thread restores; create and send one feasible disruption order using the stable `disruption:west` idempotency key; advance one day using the human-only clock control with seed `0`; verify the March 1 sales row and seeded West delay (`3` to `11` days); ask the agent to cancel the sent order; then compare orders, sales, messages/effect, cancellation, and decision log with read-only database state. Seed 0 produces the planned West delay from the current seed/date formula; this is a deterministic expectation, not live evidence. Record actual observations here only after the run.
+- Page-reload conversation restoration has local checkpoint/browser-state tests, but it was not explicitly confirmed in the reported live run.
+- Daily ledger row values and unmet-demand persistence were not directly checked after the one-day live advance. The March 8 final-stock/March 9 unmet-demand and March 10 demand-window requirements were not demonstrated live.
+- A second identical run was not performed, so cross-run reproducibility was not demonstrated live. Do not rerun/reset merely to produce that evidence; the repeated-run database regression remains gated on an isolated `TEST_DATABASE_URL`.
+- The live run proves West-delay cancellation. The specific arrival-aware planning cases remain local-test evidence, not live model/database evidence.
+- The dedicated `inventory_checkpoint_writer` connection was previously confirmed to fail. The admin checkpoint fallback is DEBUG ONLY and must remain disabled for final submission. Until the dedicated connection is verified, the runtime's secure default path is implemented but final checkpoint-connection readiness is unresolved.
+- Human reset, repeated cancellation, invalid cancellation IDs, and received-order rejection were not exercised live; these are covered by local tests and/or database integration tests that may be skipped without `TEST_DATABASE_URL`.
+- Supplier pricing, routine, and malicious message categories were not observed live. Only the validated West delay path was observed.
+
 
 ## Latest local validation
 
-Python 3.12 `python -m pytest -q`: **57 passed, 6 skipped, 10 subtests passed**. The skipped checks require an isolated `TEST_DATABASE_URL`; the database-level repeat-run regression was not executed locally. The extension notebook has 41 cells, cleared outputs, and passed its builder check. The extension archive contains 59 files, including `scenarios.md`, all 15 numbered prompts, Gradio source, and requirements; it excludes the original notebook. Local tests do not establish live Gradio or agent success.
+Python 3.12.14 full local suite: **67 passed, 6 skipped, 10 subtests passed**. The six skips require an isolated `TEST_DATABASE_URL`; all DB-writing/concurrency tests were kept disabled. Extension notebook regenerated at **43 cells**, builder check passed, all code outputs are cleared. Submission ZIP rebuilt with **62 files**, including `scenarios.md` and all 15 numbered prompts; it excludes the original notebook and environment files. Archive scan found no credential-bearing database URI or JWT-like key; synthetic URI fixtures are assembled from string fragments in tests, and there are no notebook outputs. The debug fallback cell is commented, the host flag was unset, and code defaults to the dedicated writer. Local tests and artifact scans do not resolve the dedicated checkpoint connection blocker or remaining live behavior gaps above.

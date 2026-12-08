@@ -92,7 +92,9 @@ def create_app(runtime: Mapping[str, Any] | None = None) -> Any:
         session_state = gr.BrowserState(default_value=None, storage_key="inventory-agent-stage3-session-v1")
         with gr.Row():
             with gr.Column(scale=2):
-                chat = gr.Chatbot(label="Conversation", type="messages", height=480)
+                # Gradio 6 uses the messages representation by default and
+                # removed the legacy ``type`` constructor argument.
+                chat = gr.Chatbot(label="Conversation", height=480)
                 prompt = gr.Textbox(label="Message", placeholder="Ask about inventory or simulated replenishment…")
                 send = gr.Button("Send", variant="primary")
             with gr.Column(scale=1):

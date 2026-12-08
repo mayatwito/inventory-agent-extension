@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 from .client import create_supabase_client
 from .service import InventoryService
 from .stage3_agent import build_inventory_graph, read_existing_orders, validate_model_tool_support
-from .stage3_checkpoint import open_checkpoint_store
+from .stage3_checkpoint import open_checkpoint_store, open_debug_admin_checkpoint_store
 from .tools import build_model_tools
 
 
@@ -23,6 +23,7 @@ REQUIRED_COLAB_SECRETS = (
     "SUPABASE_KEY",
     "SUPABASE_DB_URI",
 )
+DEBUG_ADMIN_CHECKPOINT_FALLBACK_ENV = "INVENTORY_CHECKPOINT_DEBUG_ADMIN_FALLBACK"
 
 
 def get_colab_secret(name: str) -> str:
@@ -93,6 +94,39 @@ def validate_inventory_data_api(client: Any) -> None:
             ) from None
 
 
+def _debug_admin_checkpoint_fallback_enabled() -> bool:
+    value = os.environ.get(DEBUG_ADMIN_CHECKPOINT_FALLBACK_ENV, "").strip().lower()
+    if value in {"", "0", "false"}:
+        return False
+    if value in {"1", "true"}:
+        return True
+    raise RuntimeError(f"{DEBUG_ADMIN_CHECKPOINT_FALLBACK_ENV} must be unset or set to '1'")
+
+
+def _admin_database_uri_for_debug_fallback() -> str:
+    value = os.environ.get("SUPABASE_ADMIN_DATABASE_URL", "").strip()
+    if not value:
+        value = get_colab_secret("SUPABASE_ADMIN_DATABASE_URL")
+    return value
+
+
+def _open_runtime_checkpoint_store(
+    secrets: dict[str, str], project_ref: str, *, debug_admin_fallback: bool
+) -> tuple[Any, Any, str]:
+    if debug_admin_fallback:
+        # TEMPORARY DEBUG ONLY. The secret stays local to this call and is not
+        # copied into the runtime's returned secrets mapping.
+        pool, saver = open_debug_admin_checkpoint_store(
+            _admin_database_uri_for_debug_fallback(),
+            expected_project_ref=project_ref,
+        )
+        return pool, saver, "DEBUG ONLY: admin checkpoint fallback"
+    pool, saver = open_checkpoint_store(
+        secrets["SUPABASE_DB_URI"], expected_project_ref=project_ref
+    )
+    return pool, saver, "dedicated checkpoint writer"
+
+
 def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
     """Build the shared live runtime from server-side secrets."""
     missing = [name for name in REQUIRED_COLAB_SECRETS if not secrets.get(name)]
@@ -122,10 +156,9 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
     validate_inventory_data_api(supabase_client)
     snapshot = read_existing_orders(supabase_client, service)
 
-    # Validate the pre-applied PostgresSaver 3.2.1 migration and dedicated role;
-    # this check does not call PostgresSaver.setup() or modify database objects.
-    checkpoint_pool, checkpointer = open_checkpoint_store(
-        secrets["SUPABASE_DB_URI"], expected_project_ref=project_ref
+    debug_admin_fallback = _debug_admin_checkpoint_fallback_enabled()
+    checkpoint_pool, checkpointer, checkpoint_mode = _open_runtime_checkpoint_store(
+        secrets, project_ref, debug_admin_fallback=debug_admin_fallback
     )
     try:
         model = create_chat_model(secrets)
@@ -164,6 +197,7 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
         "graph": graph,
         "initial_order_snapshot": snapshot,
         "active_scenario": scenario,
+        "checkpoint_mode": checkpoint_mode,
     }
 
 
