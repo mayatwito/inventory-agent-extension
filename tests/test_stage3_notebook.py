@@ -14,7 +14,11 @@ from unittest.mock import patch
 
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
-from inventory_agent.stage3_checkpoint import validate_checkpoint_uri
+from inventory_agent.stage3_checkpoint import (
+    LEGACY_CHECKPOINT_ROLE,
+    V2_CHECKPOINT_ROLE,
+    validate_checkpoint_uri,
+)
 
 
 PG_URI_PREFIX = "postgresql" + "://"
@@ -39,6 +43,8 @@ class FakeCheckpointConnection:
         if "select current_schema()" in sql:
             return FakeQueryResult([("inventory_checkpoints",)])
         if "from pg_roles r" in sql:
+            # This test executes the immutable previously submitted notebook,
+            # whose internal validator predates the extension role contract.
             return FakeQueryResult([("checkpoint_writer", False, False, False)])
         if "from pg_class c join pg_namespace" in sql:
             return FakeQueryResult([
@@ -416,7 +422,7 @@ class Stage3NotebookTests(unittest.TestCase):
                 continue
         namespace["FakeCheckpointPool"] = FakeCheckpointPool
         namespace["FakeSaver"] = FakeSaver
-        uri = f"{PG_URI_PREFIX}checkpoint_writer.wdzedqbsglllnzigsvie@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
+        uri = f"{PG_URI_PREFIX}{LEGACY_CHECKPOINT_ROLE}.wdzedqbsglllnzigsvie@aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
         FakeCheckpointPool.instances.clear()
         first_pool, first_saver = namespace["open_checkpoint_store"](
             uri, pool_factory=FakeCheckpointPool, saver_type=FakeSaver
@@ -435,11 +441,15 @@ class Stage3NotebookTests(unittest.TestCase):
 
         extension_ref = "abcdefghijklmnopqrst"
         extension_uri = (
-            f"{PG_URI_PREFIX}checkpoint_writer.abcdefghijklmnopqrst@"
+            f"{PG_URI_PREFIX}{LEGACY_CHECKPOINT_ROLE}.abcdefghijklmnopqrst@"
             "aws-0-us-east-1.pooler.supabase.com:5432/postgres?sslmode=require"
         )
         validate_checkpoint_uri(extension_uri, extension_ref)
-        with self.assertRaisesRegex(ValueError, "configured Supabase project"):
+        v2_extension_uri = extension_uri.replace(LEGACY_CHECKPOINT_ROLE, V2_CHECKPOINT_ROLE)
+        validate_checkpoint_uri(v2_extension_uri, extension_ref, V2_CHECKPOINT_ROLE)
+        with self.assertRaisesRegex(ValueError, "approved dedicated writer"):
+            validate_checkpoint_uri(extension_uri, extension_ref, "postgres")
+        with self.assertRaisesRegex(ValueError, "expected role and project"):
             validate_checkpoint_uri(extension_uri, "uvwxyzabcdefghijklmn")
 
     def test_notebook_builder_is_current(self):
@@ -458,6 +468,8 @@ class Stage3NotebookTests(unittest.TestCase):
         code = "\n".join("".join(cell.get("source", [])) for cell in extension["cells"] if cell["cell_type"] == "code")
         markdown = "\n".join("".join(cell.get("source", [])) for cell in extension["cells"] if cell["cell_type"] == "markdown")
         self.assertIn("SUPABASE_PROJECT_REF", markdown)
+        self.assertIn("SUPABASE_CHECKPOINT_DB_URI_V2", markdown)
+        self.assertIn("failure does not fall back to the old role or admin", markdown)
         self.assertIn("uaipjupgerdppzwhlgjo", code)
         self.assertIn("SUPABASE_EXPECTED_PROJECT_REF", code)
         self.assertIn("EXTENSION_MESSAGE_SEED = 0", code)
@@ -465,6 +477,9 @@ class Stage3NotebookTests(unittest.TestCase):
         self.assertIn("files.upload()", code)
         self.assertIn("from inventory_agent.gradio_app import create_app", code)
         self.assertIn("share=False", code)
+        self.assertIn("expected_project_ref=RUNTIME['secrets']['SUPABASE_PROJECT_REF']", code)
+        self.assertIn("expected_role=RUNTIME['checkpoint_role']", code)
+        self.assertIn("# os.environ['INVENTORY_CHECKPOINT_DEBUG_ADMIN_FALLBACK'] = '1'", code)
         self.assertTrue(all(not cell.get("outputs") for cell in extension["cells"] if cell["cell_type"] == "code"))
         self.assertTrue(NOTEBOOK.exists(), "the previously submitted notebook remains present")
 

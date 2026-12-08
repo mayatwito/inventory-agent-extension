@@ -11,7 +11,12 @@ from urllib.parse import urlparse
 from .client import create_supabase_client
 from .service import InventoryService
 from .stage3_agent import build_inventory_graph, read_existing_orders, validate_model_tool_support
-from .stage3_checkpoint import open_checkpoint_store, open_debug_admin_checkpoint_store
+from .stage3_checkpoint import (
+    LEGACY_CHECKPOINT_ROLE,
+    V2_CHECKPOINT_ROLE,
+    open_checkpoint_store,
+    open_debug_admin_checkpoint_store,
+)
 from .tools import build_model_tools
 
 
@@ -21,8 +26,9 @@ REQUIRED_COLAB_SECRETS = (
     "SUPABASE_URL",
     "SUPABASE_PROJECT_REF",
     "SUPABASE_KEY",
-    "SUPABASE_DB_URI",
 )
+LEGACY_CHECKPOINT_URI_SECRET = "SUPABASE_DB_URI"
+V2_CHECKPOINT_URI_SECRET = "SUPABASE_CHECKPOINT_DB_URI_V2"
 DEBUG_ADMIN_CHECKPOINT_FALLBACK_ENV = "INVENTORY_CHECKPOINT_DEBUG_ADMIN_FALLBACK"
 
 
@@ -37,6 +43,13 @@ def get_colab_secret(name: str) -> str:
     if not value or not str(value).strip():
         raise RuntimeError(f"Required Colab Secret {name} is not configured")
     return str(value).strip()
+
+
+def _get_optional_colab_secret(name: str) -> str:
+    try:
+        return get_colab_secret(name)
+    except RuntimeError:
+        return ""
 
 
 def _validate_project_binding(url: str, project_ref: str) -> None:
@@ -56,6 +69,11 @@ def load_colab_secrets() -> dict[str, str]:
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Select a Python 3.12 Colab runtime before starting Stage 3")
     values = {name: get_colab_secret(name) for name in REQUIRED_COLAB_SECRETS}
+    v2_uri = _get_optional_colab_secret(V2_CHECKPOINT_URI_SECRET)
+    if v2_uri:
+        values[V2_CHECKPOINT_URI_SECRET] = v2_uri
+    else:
+        values[LEGACY_CHECKPOINT_URI_SECRET] = get_colab_secret(LEGACY_CHECKPOINT_URI_SECRET)
     project_ref = values["SUPABASE_PROJECT_REF"]
     _validate_project_binding(values["SUPABASE_URL"], project_ref)
     if not values["OPENAI_MODEL"] or any(char.isspace() for char in values["OPENAI_MODEL"]):
@@ -112,19 +130,38 @@ def _admin_database_uri_for_debug_fallback() -> str:
 
 def _open_runtime_checkpoint_store(
     secrets: dict[str, str], project_ref: str, *, debug_admin_fallback: bool
-) -> tuple[Any, Any, str]:
+) -> tuple[Any, Any, str, str | None, str]:
     if debug_admin_fallback:
+        if secrets.get(V2_CHECKPOINT_URI_SECRET):
+            raise RuntimeError(
+                "Disable the debug admin fallback before validating the dedicated v2 checkpoint connection"
+            )
         # TEMPORARY DEBUG ONLY. The secret stays local to this call and is not
         # copied into the runtime's returned secrets mapping.
         pool, saver = open_debug_admin_checkpoint_store(
             _admin_database_uri_for_debug_fallback(),
             expected_project_ref=project_ref,
         )
-        return pool, saver, "DEBUG ONLY: admin checkpoint fallback"
+        return pool, saver, "DEBUG ONLY: admin checkpoint fallback", None, "postgres"
+    v2_uri = secrets.get(V2_CHECKPOINT_URI_SECRET)
+    if v2_uri:
+        # Selecting this path is itself a fail-closed authentication and
+        # authorization gate; no legacy or admin fallback is attempted on error.
+        pool, saver = open_checkpoint_store(
+            v2_uri,
+            expected_project_ref=project_ref,
+            expected_role=V2_CHECKPOINT_ROLE,
+        )
+        return pool, saver, "dedicated checkpoint writer v2", V2_CHECKPOINT_URI_SECRET, V2_CHECKPOINT_ROLE
+    legacy_uri = secrets.get(LEGACY_CHECKPOINT_URI_SECRET)
+    if not legacy_uri:
+        raise RuntimeError("Configure a dedicated checkpoint writer connection secret")
     pool, saver = open_checkpoint_store(
-        secrets["SUPABASE_DB_URI"], expected_project_ref=project_ref
+        legacy_uri,
+        expected_project_ref=project_ref,
+        expected_role=LEGACY_CHECKPOINT_ROLE,
     )
-    return pool, saver, "dedicated checkpoint writer"
+    return pool, saver, "dedicated checkpoint writer", LEGACY_CHECKPOINT_URI_SECRET, LEGACY_CHECKPOINT_ROLE
 
 
 def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
@@ -132,6 +169,8 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
     missing = [name for name in REQUIRED_COLAB_SECRETS if not secrets.get(name)]
     if missing:
         raise RuntimeError(f"Required runtime secret {missing[0]} is not configured")
+    if not secrets.get(V2_CHECKPOINT_URI_SECRET) and not secrets.get(LEGACY_CHECKPOINT_URI_SECRET):
+        raise RuntimeError("Configure a dedicated checkpoint writer connection secret")
     if sys.version_info[:2] != (3, 12):
         raise RuntimeError("Select a Python 3.12 runtime before starting Stage 3")
     project_ref = secrets.get("SUPABASE_PROJECT_REF", "")
@@ -157,7 +196,7 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
     snapshot = read_existing_orders(supabase_client, service)
 
     debug_admin_fallback = _debug_admin_checkpoint_fallback_enabled()
-    checkpoint_pool, checkpointer, checkpoint_mode = _open_runtime_checkpoint_store(
+    checkpoint_pool, checkpointer, checkpoint_mode, checkpoint_uri_secret, checkpoint_role = _open_runtime_checkpoint_store(
         secrets, project_ref, debug_admin_fallback=debug_admin_fallback
     )
     try:
@@ -198,6 +237,8 @@ def initialize_runtime(secrets: dict[str, str]) -> dict[str, Any]:
         "initial_order_snapshot": snapshot,
         "active_scenario": scenario,
         "checkpoint_mode": checkpoint_mode,
+        "checkpoint_uri_secret": checkpoint_uri_secret,
+        "checkpoint_role": checkpoint_role,
     }
 
 
@@ -220,6 +261,12 @@ def initialize_environment_runtime() -> dict[str, Any]:
         raise RuntimeError("Select a Python 3.12 runtime before starting Stage 3")
     names = (*REQUIRED_COLAB_SECRETS, "SUPABASE_ADMIN_DATABASE_URL")
     secrets = {name: os.environ.get(name, "").strip() for name in names}
+    v2_uri = os.environ.get(V2_CHECKPOINT_URI_SECRET, "").strip()
+    legacy_uri = os.environ.get(LEGACY_CHECKPOINT_URI_SECRET, "").strip()
+    if v2_uri:
+        secrets[V2_CHECKPOINT_URI_SECRET] = v2_uri
+    elif legacy_uri:
+        secrets[LEGACY_CHECKPOINT_URI_SECRET] = legacy_uri
     # The facilitator URI is optional until reset or clock advancement is used.
     secrets.pop("SUPABASE_ADMIN_DATABASE_URL")
     seed_text = os.environ.get("SUPPLIER_MESSAGE_SEED", "2026").strip()

@@ -5,6 +5,8 @@ import pytest
 
 from inventory_agent import stage3_colab
 from inventory_agent.stage3_checkpoint import (
+    LEGACY_CHECKPOINT_ROLE,
+    V2_CHECKPOINT_ROLE,
     open_debug_admin_checkpoint_store,
     validate_debug_admin_checkpoint_uri,
 )
@@ -147,9 +149,71 @@ def test_debug_fallback_is_off_by_default_and_dedicated_path_is_unchanged(monkey
     result = stage3_colab._open_runtime_checkpoint_store(
         runtime_secrets, PROJECT_REF, debug_admin_fallback=False
     )
-    assert result == ("dedicated-pool", "dedicated-saver", "dedicated checkpoint writer")
-    dedicated.assert_called_once_with("dedicated-uri", expected_project_ref=PROJECT_REF)
+    assert result == (
+        "dedicated-pool", "dedicated-saver", "dedicated checkpoint writer",
+        "SUPABASE_DB_URI", LEGACY_CHECKPOINT_ROLE,
+    )
+    dedicated.assert_called_once_with(
+        "dedicated-uri", expected_project_ref=PROJECT_REF, expected_role=LEGACY_CHECKPOINT_ROLE
+    )
     debug.assert_not_called()
+
+
+def test_v2_uri_is_used_only_after_live_authentication_and_authorization_checks(monkeypatch):
+    secrets = {
+        "SUPABASE_DB_URI": "legacy-uri",
+        stage3_colab.V2_CHECKPOINT_URI_SECRET: "v2-uri-secret-value",
+    }
+    legacy = Mock()
+    monkeypatch.setattr(stage3_colab, "open_checkpoint_store", Mock(return_value=("v2-pool", "v2-saver")))
+    monkeypatch.setattr(stage3_colab, "open_debug_admin_checkpoint_store", legacy)
+
+    result = stage3_colab._open_runtime_checkpoint_store(
+        secrets, PROJECT_REF, debug_admin_fallback=False
+    )
+
+    assert result == (
+        "v2-pool", "v2-saver", "dedicated checkpoint writer v2",
+        stage3_colab.V2_CHECKPOINT_URI_SECRET, V2_CHECKPOINT_ROLE,
+    )
+    stage3_colab.open_checkpoint_store.assert_called_once_with(
+        "v2-uri-secret-value", expected_project_ref=PROJECT_REF, expected_role=V2_CHECKPOINT_ROLE
+    )
+    legacy.assert_not_called()
+
+
+def test_v2_auth_or_authorization_failure_does_not_fall_back_to_legacy_or_admin(monkeypatch):
+    v2_open = Mock(side_effect=RuntimeError("authorization failed"))
+    admin_open = Mock()
+    monkeypatch.setattr(stage3_colab, "open_checkpoint_store", v2_open)
+    monkeypatch.setattr(stage3_colab, "open_debug_admin_checkpoint_store", admin_open)
+
+    with pytest.raises(RuntimeError, match="authorization failed"):
+        stage3_colab._open_runtime_checkpoint_store(
+            {stage3_colab.V2_CHECKPOINT_URI_SECRET: "v2-uri-secret-value", "SUPABASE_DB_URI": "legacy"},
+            PROJECT_REF,
+            debug_admin_fallback=False,
+        )
+
+    v2_open.assert_called_once()
+    admin_open.assert_not_called()
+
+
+def test_v2_secret_cannot_be_combined_with_explicit_debug_admin_fallback(monkeypatch):
+    v2_open = Mock()
+    admin_open = Mock()
+    monkeypatch.setattr(stage3_colab, "open_checkpoint_store", v2_open)
+    monkeypatch.setattr(stage3_colab, "open_debug_admin_checkpoint_store", admin_open)
+
+    with pytest.raises(RuntimeError, match="Disable the debug admin fallback"):
+        stage3_colab._open_runtime_checkpoint_store(
+            {stage3_colab.V2_CHECKPOINT_URI_SECRET: "v2-uri-secret-value"},
+            PROJECT_REF,
+            debug_admin_fallback=True,
+        )
+
+    v2_open.assert_not_called()
+    admin_open.assert_not_called()
 
 
 def test_debug_fallback_requires_explicit_flag_and_uses_admin_secret_without_returning_it(monkeypatch):
@@ -166,7 +230,9 @@ def test_debug_fallback_requires_explicit_flag_and_uses_admin_secret_without_ret
         {"SUPABASE_DB_URI": "dedicated-uri"}, PROJECT_REF, debug_admin_fallback=True
     )
 
-    assert result == ("admin-pool", "admin-saver", "DEBUG ONLY: admin checkpoint fallback")
+    assert result == (
+        "admin-pool", "admin-saver", "DEBUG ONLY: admin checkpoint fallback", None, "postgres"
+    )
     debug.assert_called_once_with(DIRECT_ADMIN_URI, expected_project_ref=PROJECT_REF)
     secret_loader.assert_called_once_with("SUPABASE_ADMIN_DATABASE_URL")
     assert "SUPABASE_ADMIN_DATABASE_URL" not in result
